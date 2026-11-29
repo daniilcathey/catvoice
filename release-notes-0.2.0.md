@@ -26,7 +26,8 @@
 Первая установка — так же, по шагам из [описания](https://github.com/daniilcathey/catvoice#установка).
 
 **Linux и Steam Deck — проба.** Файл `CatVoice-Linux-0.2.0.tar.gz` — пробная версия для Linux (WoW через Wine или Proton).
-В игре она ещё не проверена; пошаговая инструкция для тестеров — [testers/steamdeck.md](https://github.com/daniilcathey/catvoice/blob/main/testers/steamdeck.md).
+Обновлён 29.11 вечером: добавлена прослойка, без которой WoW под Wine/Proton не заговорит (первый тестер на Linux видел
+голоса, но речь не начиналась). Проверить без игры: `wine_setup.py --auto --test`. В игре ещё не проверена; пошаговая инструкция для тестеров — [testers/steamdeck.md](https://github.com/daniilcathey/catvoice/blob/main/testers/steamdeck.md).
 Для Mac — проба на десять минут без установки: [testers/mac.md](https://github.com/daniilcathey/catvoice/blob/main/testers/mac.md).
 
 Нужно: Windows 10 или 11 (64 бита). Удаление: меню «Пуск», папка CatVoice, «Удалить CatVoice».
