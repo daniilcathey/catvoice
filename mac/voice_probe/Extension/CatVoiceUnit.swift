@@ -14,6 +14,7 @@ public class AudioUnitFactory: NSObject, AUAudioUnitFactory {
     public func beginRequest(with context: NSExtensionContext) {}
 
     public func createAudioUnit(with componentDescription: AudioComponentDescription) throws -> AUAudioUnit {
+        NSLog("CatVoice: createAudioUnit")
         let u = try CatVoiceSynthAudioUnit(componentDescription: componentDescription, options: [])
         unit = u
         return u
@@ -179,13 +180,22 @@ final class CatVoiceSynthAudioUnit: AVSpeechSynthesisProviderAudioUnit {
 
     override var speechVoices: [AVSpeechSynthesisProviderVoice] {
         get {
-            CVConfig.voices.map { v in
+            let list = CVConfig.voices.map { v -> AVSpeechSynthesisProviderVoice in
+                #if CV_ASCII   // проба: латинские имена, размер и версия как у голоса-тона шага 1
+                let pv = AVSpeechSynthesisProviderVoice(name: "CatVoice " + v.id, identifier: v.id,
+                                                        primaryLanguages: ["ru-RU"], supportedLanguages: ["ru-RU"])
+                pv.version = "1.0"
+                pv.voiceSize = 1_000_000
+                #else
                 let pv = AVSpeechSynthesisProviderVoice(name: v.name, identifier: v.id,
                                                         primaryLanguages: ["ru-RU"], supportedLanguages: ["ru-RU"])
                 pv.version = "0.2.0"
                 pv.voiceSize = 450_000_000
+                #endif
                 return pv
             }
+            NSLog("CatVoice: speechVoices %d", list.count)
+            return list
         }
         set {}
     }

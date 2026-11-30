@@ -9,26 +9,46 @@ on:
 
 jobs:
   speak:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [full, noexc, bare, ascii]
+    name: speak (${{ matrix.variant }})
     runs-on: macos-15
     timeout-minutes: 60
     defaults:
       run:
         shell: bash
     env:
-      PKG: ${{ github.workspace }}/../cv_pkg
-      VENV: ${{ github.workspace }}/../cv_venv
+      PKG: /Users/runner/cv_pkg
+      VENV: /Users/runner/cv_venv
       APP: /Applications/CatVoiceProbe.app
       OUT: ${{ github.workspace }}/out
+      CV_VARIANT: ${{ matrix.variant }}
     steps:
       - uses: actions/checkout@v4
+      - run: mkdir -p "$OUT"
+
+      - name: Сборка и подпись (ad-hoc)
+        working-directory: mac/voice_probe
+        run: |
+          brew install xcodegen >/dev/null
+          bash build.sh
+          swiftc -O tools/probe.swift -o probe 2>/dev/null
+          codesign -d --entitlements - build/Release/CatVoiceProbe.app/Contents/PlugIns/CatVoiceProbeVoice.appex 2>&1 | tail -12
+
+      - name: Установка в /Applications, голоса в системе
+        run: |
+          cp -R mac/voice_probe/build/Release/CatVoiceProbe.app /Applications/ || sudo cp -R mac/voice_probe/build/Release/CatVoiceProbe.app /Applications/
+          open "$APP"; sleep 8
+          mac/voice_probe/probe list | tee "$OUT/list.txt" || true
 
       - name: Пакет CatVoice 0.2.0 (сервер, модель, голоса) — кеш
         id: pkg
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
-          path: ${{ github.workspace }}/../cv_pkg
+          path: /Users/runner/cv_pkg
           key: catvoice-linux-0.2.0-pkg
-
       - name: Скачать пакет
         if: steps.pkg.outputs.cache-hit != 'true'
         run: |
@@ -36,18 +56,15 @@ jobs:
           curl -fsSL -o /tmp/cv.tgz https://github.com/daniilcathey/catvoice/releases/download/v0.2.0/CatVoice-Linux-0.2.0.tar.gz
           tar xzf /tmp/cv.tgz -C "$PKG"
           rm /tmp/cv.tgz
-          du -sh "$PKG"/catvoice/* | sort -h | tail -8
+      - uses: actions/cache/save@v4
+        if: steps.pkg.outputs.cache-hit != 'true' && matrix.variant == 'full'
+        with:
+          path: /Users/runner/cv_pkg
+          key: catvoice-linux-0.2.0-pkg
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
-      - name: Пакеты Python (pip-кеш)
-        uses: actions/cache@v4
-        with:
-          path: ~/Library/Caches/pip
-          key: pip-mac-${{ hashFiles('mac/voice_probe/tools/cv_ping.py') }}-0.2.0
-
       - name: Python 3.12 + torch (macOS arm64) + pocket-tts
         run: |
           python -m venv "$VENV"
@@ -64,28 +81,17 @@ jobs:
             > "$RUNNER_TEMP/server.out" 2>&1 &
           echo $! > "$RUNNER_TEMP/server.pid"
           t0=$(date +%s)
-          "$VENV/bin/python" "$GITHUB_WORKSPACE/mac/voice_probe/tools/cv_ping.py" 400 || { tail -60 "$RUNNER_TEMP/server.out"; tail -60 ~/.local/state/catvoice/logs/*.log 2>/dev/null; exit 1; }
+          "$VENV/bin/python" "$GITHUB_WORKSPACE/mac/voice_probe/tools/cv_ping.py" 400 || { tail -60 "$RUNNER_TEMP/server.out"; exit 1; }
           echo "старт до готовности: $(( $(date +%s) - t0 )) с"
-          ls -la ~/.local/state/catvoice/
-
-      - name: Сборка и подпись (ad-hoc)
-        working-directory: mac/voice_probe
-        run: |
-          brew install xcodegen >/dev/null
-          bash build.sh
-          swiftc -O tools/probe.swift -o probe
-          codesign -d --entitlements - build/Release/CatVoiceProbe.app/Contents/PlugIns/CatVoiceProbeVoice.appex 2>&1 | tail -15
-
-      - name: Установка в /Applications
-        run: |
-          cp -R mac/voice_probe/build/Release/CatVoiceProbe.app /Applications/ || sudo cp -R mac/voice_probe/build/Release/CatVoiceProbe.app /Applications/
-          open "$APP"; sleep 6
-          mac/voice_probe/probe list || { sleep 10; mac/voice_probe/probe list; }
+          # без исключения песочницы расширение ищет ключ в своём контейнере
+          C=~/Library/Containers/com.catvoice.probe.voice/Data
+          if [ "$CV_VARIANT" = noexc ] && [ -d "$C" ]; then cp ~/.local/state/catvoice/auth.key "$C/auth.key"; echo "ключ скопирован в контейнер"; fi
 
       - name: Синтез — AVSpeechSynthesizer (два голоса) и NSSpeechSynthesizer
         working-directory: mac/voice_probe
         run: |
-          mkdir -p "$OUT"
+          mac() { ./probe list | tail -1; }
+          mac
           rc=0
           ./probe av human-m "$OUT/av_human-m.wav" || rc=1
           ./probe av orc-f "$OUT/av_orc-f.wav" || rc=1
@@ -98,23 +104,30 @@ jobs:
         if: always()
         working-directory: mac/voice_probe
         run: |
-          kill "$(cat "$RUNNER_TEMP/server.pid")" 2>/dev/null; sleep 3
+          kill "$(cat "$RUNNER_TEMP/server.pid" 2>/dev/null)" 2>/dev/null; sleep 3
           t0=$(date +%s)
           ./probe av dwarf-m "$OUT/no_server.wav"; echo "код $? (3 — тишина, как задумано), за $(( $(date +%s) - t0 )) с"
           ./probe list | tail -1
 
-      - name: Журналы
+      - name: Диагностика
         if: always()
         run: |
-          echo "--- журнал расширения"
-          log show --last 20m --style compact --predicate 'eventMessage CONTAINS[c] "CatVoice:"' 2>/dev/null | tail -40 || true
+          echo "--- журнал CatVoice"
+          log show --last 30m --style compact --predicate 'eventMessage CONTAINS[c] "CatVoice:"' 2>/dev/null | tail -40 || true
+          echo "--- процесс расширения / песочница"
+          log show --last 30m --style compact --predicate 'process CONTAINS[c] "CatVoiceProbe" OR (eventMessage CONTAINS[c] "catvoice" AND (process == "kernel" OR process == "sandboxd" OR process CONTAINS[c] "speech" OR process == "pkd"))' 2>/dev/null | tail -60 || true
+          echo "--- pluginkit"
+          pluginkit -mAvvv -p com.apple.AudioUnit 2>/dev/null | grep -i -A10 catvoice || echo "в pluginkit нашего нет"
+          echo "--- отчёты о падениях"
+          ls ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports 2>/dev/null | grep -i catvoice || echo "нет"
           echo "--- сервер"
-          tail -40 "$RUNNER_TEMP/server.out" || true
-          cp "$RUNNER_TEMP/server.out" "$OUT/" 2>/dev/null; cp ~/.local/state/catvoice/logs/*.log "$OUT/" 2>/dev/null || true
+          tail -30 "$RUNNER_TEMP/server.out" 2>/dev/null || true
+          cp "$RUNNER_TEMP/server.out" "$OUT/" 2>/dev/null || true
+          cp ~/.local/state/catvoice/logs/*.log "$OUT/" 2>/dev/null || true
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: catvoice-mac-speech
+          name: catvoice-mac-speech-${{ matrix.variant }}
           path: out/
           if-no-files-found: warn

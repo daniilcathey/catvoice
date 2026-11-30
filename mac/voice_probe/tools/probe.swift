@@ -24,6 +24,11 @@ func wait(_ seconds: Double, until done: () -> Bool) {
 
 switch mode {
 case "list":
+    let desc = AudioComponentDescription(componentType: 0x6175_7370, componentSubType: 0, componentManufacturer: 0,
+                                         componentFlags: 0, componentFlagsMask: 0)   // 'ausp'
+    for c in AVAudioUnitComponentManager.shared().components(matching: desc) {
+        print("  AU: \(c.name) | \(c.manufacturerName) | sandboxSafe=\(c.isSandboxSafe)")
+    }
     let av = AVSpeechSynthesisVoice.speechVoices()
     let avOurs = av.filter { ours($0.identifier) }
     print("AVSpeechSynthesisVoice.speechVoices(): \(av.count), наших \(avOurs.count)")
