@@ -1,0 +1,62 @@
+# Проба: примет ли macOS голос CatVoice в виде расширения Speech Synthesis Provider с бесплатной (ad-hoc) подписью.
+# Вместо речи — тон 1,5 с. Сборка: xcodegen generate && xcodebuild -target CatVoiceProbe (см. .github/workflows/mac-probe.yml).
+name: CatVoiceProbe
+options:
+  deploymentTarget:
+    macOS: "13.0"
+settings:
+  base:
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ""
+    ENABLE_HARDENED_RUNTIME: NO
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.0.1"
+    CURRENT_PROJECT_VERSION: "1"
+    GENERATE_INFOPLIST_FILE: NO
+targets:
+  CatVoiceProbe:
+    type: application
+    platform: macOS
+    sources: [App]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.catvoice.probe
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: CatVoice Probe
+        LSUIElement: true
+    entitlements:
+      path: App/App.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+    dependencies:
+      - target: CatVoiceProbeVoice
+        embed: true
+  CatVoiceProbeVoice:
+    type: app-extension
+    platform: macOS
+    sources: [Extension]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.catvoice.probe.voice
+    info:
+      path: Extension/Info.plist
+      properties:
+        CFBundleDisplayName: CatVoice Probe Voice
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.AudioUnit
+          NSExtensionPrincipalClass: CVPAudioUnitFactory
+          NSExtensionAttributes:
+            AudioComponents:
+              - type: ausp
+                subtype: cvpt
+                manufacturer: CtVc
+                name: "CatVoice: Probe"
+                description: CatVoice probe voice
+                sandboxSafe: true
+                tags: [Speech Synthesizer]
+                version: 1
+    entitlements:
+      path: Extension/Extension.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
