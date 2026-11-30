@@ -1,5 +1,6 @@
-# Диагностика шага 2: почему голос-тон шага 1 перестал появляться в системе в mac-speak. Без сервера, только регистрация.
-# A — повтор шага 1; B — + OTHER_SWIFT_FLAGS=""; C — + open приложения; D — новая утилита probe list.
+# Диагностика шага 2: почему голос не появляется в системе в mac-speak. Без сервера, только регистрация.
+# 1-й прогон (A–D): голос-тон шага 1 виден при OTHER_SWIFT_FLAGS="", open и новой probe.
+# Теперь: E — шаг 1 с переменными окружения mac-speak; F — build.sh (полный код) без них; G — build.sh с ними.
 name: mac-reg
 on:
   push:
@@ -12,10 +13,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: A-step1, flags: "0", open: "0", probe: old }
-          - { name: B-flags, flags: "1", open: "0", probe: old }
-          - { name: C-open, flags: "0", open: "1", probe: old }
-          - { name: D-newprobe, flags: "0", open: "0", probe: new }
+          - { name: E-step1-env, how: step1, env: "1" }
+          - { name: F-full, how: buildsh, env: "0" }
+          - { name: G-full-env, how: buildsh, env: "1" }
     name: reg (${{ matrix.name }})
     runs-on: macos-15
     timeout-minutes: 20
@@ -25,29 +25,39 @@ jobs:
         working-directory: mac/voice_probe
     steps:
       - uses: actions/checkout@v4
+      - name: Переменные окружения как в mac-speak
+        if: matrix.env == '1'
+        run: |
+          echo "PKG=/Users/runner/cv_pkg" >> "$GITHUB_ENV"
+          echo "VENV=/Users/runner/cv_venv" >> "$GITHUB_ENV"
+          echo "APP=/Applications/CatVoiceProbe.app" >> "$GITHUB_ENV"
+          echo "OUT=$GITHUB_WORKSPACE/out" >> "$GITHUB_ENV"
+          echo "CV_VARIANT=full" >> "$GITHUB_ENV"
       - name: Сборка
         run: |
           brew install xcodegen >/dev/null
-          mv Extension/CatVoiceUnit.swift tools/CatVoiceUnit.swift.off
-          cp tools/legacy_ProbeVoice.swift.txt Extension/ProbeVoice.swift
-          sed -i '' -e 's/name: "CatVoice: Voices"/name: "CatVoice: Probe"/' -e 's/description: CatVoice voices/description: CatVoice probe voice/' \
-            -e '/network.client/d' -e '/temporary-exception/d' -e '/\/.local\/state\/catvoice\//d' project.yml
-          sed -n '/AudioComponents/,$p' project.yml
-          xcodegen generate
-          if [ "${{ matrix.flags }}" = 1 ]; then X=(OTHER_SWIFT_FLAGS=""); else X=(); fi
-          xcodebuild -project CatVoiceProbe.xcodeproj -target CatVoiceProbe -configuration Release \
-            SYMROOT="$PWD/build" CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= "${X[@]}" build | tail -3
-          B=build/Release/CatVoiceProbe.app
-          codesign --force --sign - --entitlements Extension/Extension.entitlements "$B/Contents/PlugIns/CatVoiceProbeVoice.appex"
-          codesign --force --sign - --entitlements App/App.entitlements "$B"
-          codesign --verify --deep --strict "$B"
-          if [ "${{ matrix.probe }}" = old ]; then cp tools/legacy_probe.swift.txt /tmp/p.swift; else cp tools/probe.swift /tmp/p.swift; fi
-          swiftc -O /tmp/p.swift -o probe 2>/dev/null
+          if [ "${{ matrix.how }}" = step1 ]; then
+            mv Extension/CatVoiceUnit.swift tools/CatVoiceUnit.swift.off
+            cp tools/legacy_ProbeVoice.swift.txt Extension/ProbeVoice.swift
+            sed -i '' -e 's/name: "CatVoice: Voices"/name: "CatVoice: Probe"/' -e 's/description: CatVoice voices/description: CatVoice probe voice/' \
+              -e '/network.client/d' -e '/temporary-exception/d' -e '/\/.local\/state\/catvoice\//d' project.yml
+            xcodegen generate
+            xcodebuild -project CatVoiceProbe.xcodeproj -target CatVoiceProbe -configuration Release \
+              SYMROOT="$PWD/build" CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= build | tail -3
+            B=build/Release/CatVoiceProbe.app
+            codesign --force --sign - --entitlements Extension/Extension.entitlements "$B/Contents/PlugIns/CatVoiceProbeVoice.appex"
+            codesign --force --sign - --entitlements App/App.entitlements "$B"
+          else
+            bash build.sh
+          fi
+          swiftc -O tools/probe.swift -o probe 2>/dev/null
+          env | grep -E "^(PKG|VENV|APP|OUT|CV_VARIANT)=" || echo "без переменных"
       - name: Установка и проверка
         run: |
           cp -R build/Release/CatVoiceProbe.app /Applications/
-          if [ "${{ matrix.open }}" = 1 ]; then open /Applications/CatVoiceProbe.app; sleep 8; else sleep 4; fi
-          if [ "${{ matrix.probe }}" = old ]; then ./probe; else ./probe list; fi | grep -E "FOUND|SAMPLES|AV:|AU:" || true
-          sleep 20
-          echo "--- через 20 с"
-          if [ "${{ matrix.probe }}" = old ]; then ./probe; else ./probe list; fi | grep -E "FOUND|SAMPLES" || true
+          open /Applications/CatVoiceProbe.app; sleep 8
+          ./probe list | grep -E "FOUND|AV:|AU: (Voices|Probe)" || true
+          sleep 15
+          echo "--- через 15 с"
+          ./probe list | grep -E "FOUND" || true
+          log show --last 5m --style compact --predicate 'eventMessage CONTAINS[c] "CatVoice:"' 2>/dev/null | grep -E "speechVoices|AU создан|не создан" | tail -5 || true
