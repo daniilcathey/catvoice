@@ -1,8 +1,7 @@
-# Проба голоса CatVoice на macOS: расширение Speech Synthesis Provider с ad-hoc подписью (без Apple Developer Program).
+# Шаг 1 (30.11, runs 46392994228, 46393500915): расширение Speech Synthesis Provider с ad-hoc подписью — голос-тон.
+# Тон был в коммите 9caa397; с шага 2 расширение — клиент сервера (mac-speak.yml), этот файл только вручную.
 name: mac-probe
 on:
-  push:
-    branches: [mac-probe]
   workflow_dispatch:
 
 jobs:

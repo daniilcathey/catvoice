@@ -1,0 +1,120 @@
+# Шаг 2: голоса CatVoice говорят на macOS. Сервер CatVoice (тот же, что на Linux: Python 3.12 + torch, модель из
+# выпуска v0.2.0) на TCP 127.0.0.1:47231, расширение Speech Synthesis Provider с ad-hoc подписью — его тонкий клиент.
+# Проверка без игры: AVSpeechSynthesizer и NSSpeechSynthesizer синтезируют фразу голосами CatVoice → WAV в artifact.
+name: mac-speak
+on:
+  push:
+    branches: [mac-probe]
+  workflow_dispatch:
+
+jobs:
+  speak:
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      PKG: ${{ github.workspace }}/../cv_pkg
+      VENV: ${{ github.workspace }}/../cv_venv
+      APP: /Applications/CatVoiceProbe.app
+      OUT: ${{ github.workspace }}/out
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Пакет CatVoice 0.2.0 (сервер, модель, голоса) — кеш
+        id: pkg
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/../cv_pkg
+          key: catvoice-linux-0.2.0-pkg
+
+      - name: Скачать пакет
+        if: steps.pkg.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$PKG"
+          curl -fsSL -o /tmp/cv.tgz https://github.com/daniilcathey/catvoice/releases/download/v0.2.0/CatVoice-Linux-0.2.0.tar.gz
+          tar xzf /tmp/cv.tgz -C "$PKG"
+          rm /tmp/cv.tgz
+          du -sh "$PKG"/catvoice/* | sort -h | tail -8
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Пакеты Python (pip-кеш)
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/pip
+          key: pip-mac-${{ hashFiles('mac/voice_probe/tools/cv_ping.py') }}-0.2.0
+
+      - name: Python 3.12 + torch (macOS arm64) + pocket-tts
+        run: |
+          python -m venv "$VENV"
+          # те же версии, что на Linux; torch — обычный с PyPI (сборок «+cpu» для macOS нет)
+          grep -vE '^\s*#' "$PKG/catvoice/linux/requirements.txt" | sed 's/+cpu//' > /tmp/req_mac.txt
+          "$VENV/bin/python" -m pip install -q --upgrade pip
+          "$VENV/bin/python" -m pip install -q --no-deps -r /tmp/req_mac.txt
+          "$VENV/bin/python" -c "import torch, numpy, pocket_tts; print('torch', torch.__version__, 'numpy', numpy.__version__)"
+
+      - name: Сервер CatVoice
+        run: |
+          cd "$PKG/catvoice"
+          nohup "$VENV/bin/python" -X utf8 server/catvoice_server.py --listen tcp:127.0.0.1:47231 --threads 2 \
+            > "$RUNNER_TEMP/server.out" 2>&1 &
+          echo $! > "$RUNNER_TEMP/server.pid"
+          t0=$(date +%s)
+          "$VENV/bin/python" "$GITHUB_WORKSPACE/mac/voice_probe/tools/cv_ping.py" 400 || { tail -60 "$RUNNER_TEMP/server.out"; tail -60 ~/.local/state/catvoice/logs/*.log 2>/dev/null; exit 1; }
+          echo "старт до готовности: $(( $(date +%s) - t0 )) с"
+          ls -la ~/.local/state/catvoice/
+
+      - name: Сборка и подпись (ad-hoc)
+        working-directory: mac/voice_probe
+        run: |
+          brew install xcodegen >/dev/null
+          bash build.sh
+          swiftc -O tools/probe.swift -o probe
+          codesign -d --entitlements - build/Release/CatVoiceProbe.app/Contents/PlugIns/CatVoiceProbeVoice.appex 2>&1 | tail -15
+
+      - name: Установка в /Applications
+        run: |
+          cp -R mac/voice_probe/build/Release/CatVoiceProbe.app /Applications/ || sudo cp -R mac/voice_probe/build/Release/CatVoiceProbe.app /Applications/
+          open "$APP"; sleep 6
+          mac/voice_probe/probe list || { sleep 10; mac/voice_probe/probe list; }
+
+      - name: Синтез — AVSpeechSynthesizer (два голоса) и NSSpeechSynthesizer
+        working-directory: mac/voice_probe
+        run: |
+          mkdir -p "$OUT"
+          rc=0
+          ./probe av human-m "$OUT/av_human-m.wav" || rc=1
+          ./probe av orc-f "$OUT/av_orc-f.wav" || rc=1
+          ./probe av human-m "$OUT/av_human-m_2.wav" "Вторая фраза подряд: голос уже прогрет, должно быть быстрее." || rc=1
+          ./probe ns human-f "$OUT/ns_human-f.aiff" || rc=1
+          ls -la "$OUT"
+          exit $rc
+
+      - name: Сервер выключен — расширение не падает
+        if: always()
+        working-directory: mac/voice_probe
+        run: |
+          kill "$(cat "$RUNNER_TEMP/server.pid")" 2>/dev/null; sleep 3
+          t0=$(date +%s)
+          ./probe av dwarf-m "$OUT/no_server.wav"; echo "код $? (3 — тишина, как задумано), за $(( $(date +%s) - t0 )) с"
+          ./probe list | tail -1
+
+      - name: Журналы
+        if: always()
+        run: |
+          echo "--- журнал расширения"
+          log show --last 20m --style compact --predicate 'eventMessage CONTAINS[c] "CatVoice:"' 2>/dev/null | tail -40 || true
+          echo "--- сервер"
+          tail -40 "$RUNNER_TEMP/server.out" || true
+          cp "$RUNNER_TEMP/server.out" "$OUT/" 2>/dev/null; cp ~/.local/state/catvoice/logs/*.log "$OUT/" 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: catvoice-mac-speech
+          path: out/
+          if-no-files-found: warn

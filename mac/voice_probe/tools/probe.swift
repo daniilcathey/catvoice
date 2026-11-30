@@ -1,74 +1,115 @@
-// Видит ли система голос «CatVoice Test» и синтезирует ли им. Печатает FOUND_AV / FOUND_NS / SAMPLES.
+// Проверка голосов CatVoice в системе без игры.
+//   probe list                         — наши голоса в AVSpeechSynthesisVoice и NSSpeechSynthesizer (FOUND_AV/FOUND_NS)
+//   probe av <голос> <файл.wav> [текст] — синтез через AVSpeechSynthesizer.write → WAV; SAMPLES, DUR, FIRST, TOTAL
+//   probe ns <голос> <файл.aiff> [текст] — синтез через NSSpeechSynthesizer.startSpeaking(_:to:); DUR, TOTAL
+// <голос> — id сервера (human-m, orc-f…). Код выхода 0 — есть звук.
 import AppKit
 import AVFoundation
 
 setvbuf(stdout, nil, _IOLBF, 0)
-let target = "CatVoice Test"
+let args = CommandLine.arguments
+let mode = args.count > 1 ? args[1] : "list"
+let defaultText = "Привет, это голос CatVoice на Mac."
 
-// Audio Unit типа 'ausp'
-var desc = AudioComponentDescription(componentType: 0x6175_7370, componentSubType: 0, componentManufacturer: 0,
-                                     componentFlags: 0, componentFlagsMask: 0)
-let comps = AVAudioUnitComponentManager.shared().components(matching: desc)
-print("AU 'ausp' components: \(comps.count)")
-for c in comps { print("  AU: \(c.name) | \(c.manufacturerName) | sandboxSafe=\(c.isSandboxSafe)") }
+func ours(_ id: String) -> Bool { id.lowercased().contains("catvoice") }
 
-let av = AVSpeechSynthesisVoice.speechVoices()
-print("AVSpeechSynthesisVoice.speechVoices(): \(av.count)")
-for v in av where v.language.hasPrefix("ru") || !v.identifier.hasPrefix("com.apple") {
-    print("  AV: \(v.name) | \(v.identifier) | \(v.language)")
-}
-let foundAV = av.first { $0.name == target || $0.identifier.contains("catvoice") }
-print("FOUND_AV=\(foundAV != nil)")
-if let byId = AVSpeechSynthesisVoice(identifier: "com.catvoice.probe.voice.test") {
-    print("  AV by identifier: \(byId.name) | \(byId.language)")
+func avVoice(_ vid: String) -> AVSpeechSynthesisVoice? {
+    AVSpeechSynthesisVoice.speechVoices().first { ours($0.identifier) && $0.identifier.hasSuffix("." + vid) }
 }
 
-let ns = NSSpeechSynthesizer.availableVoices
-print("NSSpeechSynthesizer.availableVoices: \(ns.count)")
-var foundNS = false
-for v in ns {
-    let a = NSSpeechSynthesizer.attributes(forVoice: v)
-    let name = a[.name] as? String ?? "?"
-    let loc = a[.localeIdentifier] as? String ?? "?"
-    let isOurs = name.contains("CatVoice") || v.rawValue.lowercased().contains("catvoice")
-    if isOurs { foundNS = true }
-    if loc.hasPrefix("ru") || isOurs { print("  NS: \(name) | \(v.rawValue) | \(loc)") }
+func wait(_ seconds: Double, until done: () -> Bool) {
+    let deadline = Date().addingTimeInterval(seconds)
+    while Date() < deadline && !done() { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
 }
-print("FOUND_NS=\(foundNS)")
 
-guard let voice = foundAV else { exit(2) }
-
-final class Box { var samples = 0; var calls = 0; var finished = false; var last = Date() }
-let box = Box()
-let lock = NSLock()
-final class Delegate: NSObject, AVSpeechSynthesizerDelegate {
-    func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) {
-        lock.lock(); box.finished = true; lock.unlock()
+switch mode {
+case "list":
+    let av = AVSpeechSynthesisVoice.speechVoices()
+    let avOurs = av.filter { ours($0.identifier) }
+    print("AVSpeechSynthesisVoice.speechVoices(): \(av.count), наших \(avOurs.count)")
+    for v in avOurs { print("  AV: \(v.name) | \(v.identifier) | \(v.language)") }
+    let ns = NSSpeechSynthesizer.availableVoices
+    var nsOurs = 0
+    for v in ns where ours(v.rawValue) {
+        nsOurs += 1
+        let a = NSSpeechSynthesizer.attributes(forVoice: v)
+        print("  NS: \(a[.name] as? String ?? "?") | \(v.rawValue) | \(a[.localeIdentifier] as? String ?? "?")")
     }
-}
-let synth = AVSpeechSynthesizer()
-let delegate = Delegate()
-synth.delegate = delegate
-let utt = AVSpeechUtterance(string: "Привет, это проба голоса.")
-utt.voice = voice
-synth.write(utt) { buf in
-    lock.lock(); defer { lock.unlock() }
-    box.calls += 1
-    box.last = Date()
-    if let pcm = buf as? AVAudioPCMBuffer {
-        if pcm.frameLength == 0 { box.finished = true } else { box.samples += Int(pcm.frameLength) }
-        if box.calls == 1 { print("  first buffer: \(pcm.format)") }
+    print("NSSpeechSynthesizer.availableVoices: \(ns.count), наших \(nsOurs)")
+    print("FOUND_AV=\(!avOurs.isEmpty) FOUND_NS=\(nsOurs > 0)")
+    exit(avOurs.isEmpty ? 2 : 0)
+
+case "av":
+    guard args.count >= 4, let voice = avVoice(args[2]) else { print("нет голоса \(args.count > 2 ? args[2] : "")"); exit(2) }
+    let url = URL(fileURLWithPath: args[3])
+    let text = args.count > 4 ? args[4] : defaultText
+    final class St { var samples = 0; var rate = 0.0; var first: Double = -1; var finished = false; var file: AVAudioFile?; var err: String? }
+    let st = St()
+    let lock = NSLock()
+    final class Del: NSObject, AVSpeechSynthesizerDelegate {
+        let onFinish: () -> Void
+        init(_ f: @escaping () -> Void) { onFinish = f }
+        func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) { onFinish() }
     }
-}
-let deadline = Date().addingTimeInterval(40)
-while Date() < deadline {
-    RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+    let t0 = Date()
+    let synth = AVSpeechSynthesizer()
+    let del = Del { lock.lock(); st.finished = true; lock.unlock() }
+    synth.delegate = del
+    let utt = AVSpeechUtterance(string: text)
+    utt.voice = voice
+    synth.write(utt) { buf in
+        lock.lock(); defer { lock.unlock() }
+        guard let pcm = buf as? AVAudioPCMBuffer else { return }
+        if pcm.frameLength == 0 { st.finished = true; return }
+        if st.first < 0 { st.first = Date().timeIntervalSince(t0); print("  первый буфер: \(pcm.format)") }
+        st.samples += Int(pcm.frameLength)
+        st.rate = pcm.format.sampleRate
+        do {
+            if st.file == nil {
+                st.file = try AVAudioFile(forWriting: url, settings: [
+                    AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: pcm.format.sampleRate,
+                    AVNumberOfChannelsKey: pcm.format.channelCount, AVLinearPCMBitDepthKey: 16,
+                    AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
+                ], commonFormat: pcm.format.commonFormat, interleaved: pcm.format.isInterleaved)
+            }
+            try st.file?.write(from: pcm)
+        } catch { st.err = "\(error)" }
+    }
+    wait(120) { lock.lock(); defer { lock.unlock() }; return st.finished }
     lock.lock()
-    let stop = box.finished || (box.samples > 0 && Date().timeIntervalSince(box.last) > 3)
+    let total = Date().timeIntervalSince(t0)
+    let dur = st.rate > 0 ? Double(st.samples) / st.rate : 0
+    st.file = nil
+    print(String(format: "AV %@: SAMPLES=%d RATE=%.0f DUR=%.2f FIRST=%.2f TOTAL=%.2f finished=%@ %@",
+                 args[2], st.samples, st.rate, dur, st.first, total, "\(st.finished)", st.err ?? ""))
     lock.unlock()
-    if stop { break }
+    exit(st.samples > 0 ? 0 : 3)
+
+case "ns":
+    guard args.count >= 4, let voice = avVoice(args[2]) else { print("нет голоса \(args.count > 2 ? args[2] : "")"); exit(2) }
+    let url = URL(fileURLWithPath: args[3])
+    let text = args.count > 4 ? args[4] : defaultText
+    final class NSDel: NSObject, NSSpeechSynthesizerDelegate {
+        var done = false; var ok = false
+        func speechSynthesizer(_ s: NSSpeechSynthesizer, didFinishSpeaking finished: Bool) { done = true; ok = finished }
+    }
+    let name = NSSpeechSynthesizer.VoiceName(rawValue: voice.identifier)
+    guard let ns = NSSpeechSynthesizer(voice: name) else { print("NSSpeechSynthesizer(voice:) = nil для \(voice.identifier)"); exit(4) }
+    let del = NSDel()
+    ns.delegate = del
+    let t0 = Date()
+    let started = ns.startSpeaking(text, to: url)
+    wait(120) { del.done }
+    let total = Date().timeIntervalSince(t0)
+    var frames: Int64 = 0
+    var rate = 0.0
+    if let f = try? AVAudioFile(forReading: url) { frames = f.length; rate = f.fileFormat.sampleRate }
+    let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+    print(String(format: "NS %@: started=%@ finished=%@ FRAMES=%lld RATE=%.0f DUR=%.2f TOTAL=%.2f BYTES=%d",
+                 args[2], "\(started)", "\(del.ok)", frames, rate, rate > 0 ? Double(frames) / rate : 0, total, size))
+    exit(frames > 0 ? 0 : 3)
+
+default:
+    print("режим: list | av | ns")
+    exit(1)
 }
-lock.lock()
-print("SAMPLES=\(box.samples) callbacks=\(box.calls) finished=\(box.finished)")
-lock.unlock()
-exit(box.samples > 0 ? 0 : 3)

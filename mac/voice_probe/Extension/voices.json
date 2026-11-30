@@ -1,0 +1,87 @@
+{
+ "human-m": {
+  "name": "CatVoice Человек м",
+  "sex": "m",
+  "ref": "human-m.wav"
+ },
+ "human-f": {
+  "name": "CatVoice Человек ж",
+  "sex": "f",
+  "ref": "human-f.wav"
+ },
+ "dwarf-m": {
+  "name": "CatVoice Дворф м",
+  "sex": "m",
+  "ref": "dwarf-m.wav"
+ },
+ "dwarf-f": {
+  "name": "CatVoice Дворф ж",
+  "sex": "f",
+  "ref": "dwarf-f.wav"
+ },
+ "nightelf-m": {
+  "name": "CatVoice Эльф м",
+  "sex": "m",
+  "ref": "nightelf-m.wav"
+ },
+ "nightelf-f": {
+  "name": "CatVoice Эльф ж",
+  "sex": "f",
+  "ref": "nightelf-f.wav"
+ },
+ "gnome-m": {
+  "name": "CatVoice Гном м",
+  "sex": "m",
+  "ref": "gnome-m.wav"
+ },
+ "gnome-f": {
+  "name": "CatVoice Гном ж",
+  "sex": "f",
+  "ref": "gnome-f.wav"
+ },
+ "orc-m": {
+  "name": "CatVoice Орк м",
+  "sex": "m",
+  "ref": "orc-m.wav"
+ },
+ "orc-f": {
+  "name": "CatVoice Орк ж",
+  "sex": "f",
+  "ref": "orc-f.wav"
+ },
+ "scourge-m": {
+  "name": "CatVoice Нежить м",
+  "sex": "m",
+  "ref": "scourge-m.wav"
+ },
+ "scourge-f": {
+  "name": "CatVoice Нежить ж",
+  "sex": "f",
+  "ref": "scourge-f.wav"
+ },
+ "tauren-m": {
+  "name": "CatVoice Таурен м",
+  "sex": "m",
+  "ref": "tauren-m.wav"
+ },
+ "tauren-f": {
+  "name": "CatVoice Таурен ж",
+  "sex": "f",
+  "ref": "tauren-f.wav"
+ },
+ "troll-m": {
+  "name": "CatVoice Тролль м",
+  "sex": "m",
+  "ref": "troll-m.wav"
+ },
+ "troll-f": {
+  "name": "CatVoice Тролль ж",
+  "sex": "f",
+  "ref": "troll-f.wav"
+ },
+ "narrator": {
+  "name": "CatVoice Рассказчик",
+  "sex": "m",
+  "ref": "narrator.wav"
+ }
+}
