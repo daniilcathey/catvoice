@@ -39,5 +39,5 @@ codesign --force --sign - --entitlements App/App.entitlements "$B"
 codesign --verify --deep --strict "$B"
 echo "--- AU расширения"
 plutil -p "$B/Contents/PlugIns/CatVoiceProbeVoice.appex/Contents/Info.plist" | grep -E '"(name|description|subtype)"'
-ls "$B/Contents/PlugIns/CatVoiceProbeVoice.appex/Contents/Resources" 2>&1 | head
+ls "$B/Contents/PlugIns/CatVoiceProbeVoice.appex/Contents/Resources" 2>/dev/null | head || true
 swiftc -O tools/probe.swift -o probe 2>/dev/null
