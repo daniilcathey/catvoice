@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [full, noexc, bare, ascii]
+        variant: [full, sr22050]
     name: speak (${{ matrix.variant }})
     runs-on: macos-15
     timeout-minutes: 60
@@ -42,6 +42,8 @@ jobs:
           cp -R mac/voice_probe/build/Release/CatVoiceProbe.app /Applications/ || sudo cp -R mac/voice_probe/build/Release/CatVoiceProbe.app /Applications/
           open "$APP"; sleep 8
           mac/voice_probe/probe list | tee "$OUT/list.txt" || true
+          mac/voice_probe/probe au || true
+          ps axo pid,comm | grep -iE "speech|AudioComponent|coreaudiod" || true
 
       - name: Пакет CatVoice 0.2.0 (сервер, модель, голоса) — кеш
         id: pkg
@@ -116,6 +118,8 @@ jobs:
           log show --last 30m --style compact --predicate 'eventMessage CONTAINS[c] "CatVoice:"' 2>/dev/null | tail -40 || true
           echo "--- процесс расширения / песочница"
           log show --last 30m --style compact --predicate 'process CONTAINS[c] "CatVoiceProbe" OR (eventMessage CONTAINS[c] "catvoice" AND (process == "kernel" OR process == "sandboxd" OR process CONTAINS[c] "speech" OR process == "pkd"))' 2>/dev/null | tail -60 || true
+          echo "--- ошибки хостов речи и аудио"
+          log show --last 30m --style compact --predicate '(process CONTAINS[c] "speech" OR process == "AudioComponentRegistrar" OR process CONTAINS[c] "coreaudio" OR process CONTAINS[c] "probe") AND (messageType == error OR messageType == fault OR eventMessage CONTAINS[c] "catvoice" OR eventMessage CONTAINS[c] "provider")' 2>/dev/null | tail -60 || true
           echo "--- pluginkit"
           pluginkit -mAvvv -p com.apple.AudioUnit 2>/dev/null | grep -i -A10 catvoice || echo "в pluginkit нашего нет"
           echo "--- отчёты о падениях"

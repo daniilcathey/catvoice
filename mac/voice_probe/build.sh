@@ -1,12 +1,14 @@
 #!/bin/bash
 # Сборка с ad-hoc подписью: build/Release/CatVoiceProbe.app и утилита ./probe. Нужны Xcode и xcodegen.
-# CV_VARIANT (проба): bare — только песочница (как шаг 1); noexc — без исключения песочницы для чтения ~/.local/state/catvoice; ascii — латинские имена голосов.
+# CV_VARIANT (проба): bare — только песочница (как шаг 1); noexc — без исключения песочницы для чтения ~/.local/state/catvoice; ascii — латинские имена голосов;
+# sr22050 — частота 22050 Гц, как у голоса-тона шага 1.
 set -eo pipefail
 cd "$(dirname "$0")"
 command -v xcodegen >/dev/null || brew install xcodegen
 xcodegen generate
 FLAGS=""
 [ "$CV_VARIANT" = ascii ] && FLAGS="-DCV_ASCII"
+[ "$CV_VARIANT" = sr22050 ] && FLAGS="-DCV_SR22050"
 xcodebuild -project CatVoiceProbe.xcodeproj -target CatVoiceProbe -configuration Release \
   SYMROOT="$PWD/build" CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= OTHER_SWIFT_FLAGS="$FLAGS" \
   build > build.log 2>&1 || { grep -E "error:" -A3 build.log | head -80; exit 1; }

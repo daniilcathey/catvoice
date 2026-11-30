@@ -15,9 +15,15 @@ public class AudioUnitFactory: NSObject, AUAudioUnitFactory {
 
     public func createAudioUnit(with componentDescription: AudioComponentDescription) throws -> AUAudioUnit {
         NSLog("CatVoice: createAudioUnit")
-        let u = try CatVoiceSynthAudioUnit(componentDescription: componentDescription, options: [])
-        unit = u
-        return u
+        do {
+            let u = try CatVoiceSynthAudioUnit(componentDescription: componentDescription, options: [])
+            NSLog("CatVoice: AU создан, %.0f Гц", CVConfig.sampleRate)
+            unit = u
+            return u
+        } catch {
+            NSLog("CatVoice: AU не создан: %@", "\(error)")
+            throw error
+        }
     }
 }
 
@@ -30,7 +36,11 @@ struct CVVoice {
 
 enum CVConfig {
     static let port: UInt16 = 47231
+    #if CV_SR22050
+    static let sampleRate = 22050.0   // проба: частота голоса-тона шага 1 (звук сервера тогда звучит выше — только для проверки)
+    #else
     static let sampleRate = 24000.0
+    #endif
     static let order = ["human", "dwarf", "nightelf", "gnome", "orc", "scourge", "tauren", "troll", "narrator"]
 
     /// voices.json сервера (id → {name, sex, ref}), положен в расширение при сборке.

@@ -114,7 +114,25 @@ case "ns":
                  args[2], "\(started)", "\(del.ok)", frames, rate, rate > 0 ? Double(frames) / rate : 0, total, size))
     exit(frames > 0 ? 0 : 3)
 
+case "au":   // сам Audio Unit расширения: создаётся ли, какой формат, какие голоса отдаёт
+    let d = AudioComponentDescription(componentType: 0x6175_7370, componentSubType: 0x6376_7074,   // 'ausp' 'cvpt'
+                                      componentManufacturer: 0x4374_5663, componentFlags: 0, componentFlagsMask: 0)   // 'CtVc'
+    var done = false
+    AUAudioUnit.instantiate(with: d, options: [.loadOutOfProcess]) { unit, error in
+        if let e = error { print("AU: ошибка \(e)") }
+        if let u = unit {
+            print("AU: \(type(of: u)) busses=\(u.outputBusses.count) format=\(u.outputBusses.count > 0 ? "\(u.outputBusses[0].format)" : "-")")
+            if let p = u as? AVSpeechSynthesisProviderAudioUnit {
+                let vs = p.speechVoices
+                print("AU: speechVoices \(vs.count): \(vs.prefix(3).map { "\($0.name) [\($0.identifier)]" })")
+            } else { print("AU: не AVSpeechSynthesisProviderAudioUnit") }
+        }
+        done = true
+    }
+    wait(20) { done }
+    exit(done ? 0 : 5)
+
 default:
-    print("режим: list | av | ns")
+    print("режим: list | av | ns | au")
     exit(1)
 }
