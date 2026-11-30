@@ -1,0 +1,7 @@
+mac/voice_probe/Extension/VoicesList.swift
+mac/voice_probe/build/
+mac/voice_probe/build.log
+mac/voice_probe/probe
+mac/voice_probe/*.xcodeproj/
+mac/voice_probe/*/Info.plist
+mac/voice_probe/*/*.entitlements

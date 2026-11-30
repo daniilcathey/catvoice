@@ -41,22 +41,8 @@ enum CVConfig {
     #else
     static let sampleRate = 24000.0
     #endif
-    static let order = ["human", "dwarf", "nightelf", "gnome", "orc", "scourge", "tauren", "troll", "narrator"]
-
-    /// voices.json сервера (id → {name, sex, ref}), положен в расширение при сборке.
-    static let voices: [CVVoice] = {
-        guard let url = Bundle(for: CatVoiceSynthAudioUnit.self).url(forResource: "voices", withExtension: "json"),
-              let data = try? Data(contentsOf: url),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            NSLog("CatVoice: voices.json не прочитан")
-            return []
-        }
-        func rank(_ id: String) -> Int { order.firstIndex { id.hasPrefix($0) } ?? order.count }
-        return obj.keys.sorted { (rank($0), $0) < (rank($1), $1) }.compactMap { id in
-            guard let v = obj[id] as? [String: Any], let name = v["name"] as? String else { return nil }
-            return CVVoice(id: id, name: name)
-        }
-    }()
+    /// Голоса сервера (voices.json) — вшиты при сборке: tools/gen_voices.py → VoicesList.swift.
+    static let voices: [CVVoice] = CVVoicesList.all
 
     /// Ключ запросов сервера: ~/.local/state/catvoice/auth.key (чтение разрешено исключением песочницы),
     /// запасной путь — папка контейнера расширения.

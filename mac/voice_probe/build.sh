@@ -10,6 +10,8 @@ V="$CV_VARIANT"
 if [ "$V" = legacy ] || [ "$V" = legacyall ]; then
   mv Extension/CatVoiceUnit.swift tools/CatVoiceUnit.swift.off
   cp tools/legacy_ProbeVoice.swift.txt Extension/ProbeVoice.swift
+else
+  python3 tools/gen_voices.py tools/voices.json Extension/VoicesList.swift
 fi
 xcodegen generate
 if [ "$V" = pname ] || [ "$V" = legacyall ]; then
