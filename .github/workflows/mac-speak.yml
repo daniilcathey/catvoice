@@ -3,8 +3,6 @@
 # Проверка без игры: AVSpeechSynthesizer и NSSpeechSynthesizer синтезируют фразу голосами CatVoice → WAV в artifact.
 name: mac-speak
 on:
-  push:
-    branches: [mac-probe]
   workflow_dispatch:
 
 jobs:

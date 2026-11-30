@@ -1,0 +1,53 @@
+# Диагностика шага 2: почему голос-тон шага 1 перестал появляться в системе в mac-speak. Без сервера, только регистрация.
+# A — повтор шага 1; B — + OTHER_SWIFT_FLAGS=""; C — + open приложения; D — новая утилита probe list.
+name: mac-reg
+on:
+  push:
+    branches: [mac-probe]
+  workflow_dispatch:
+
+jobs:
+  reg:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: A-step1, flags: "0", open: "0", probe: old }
+          - { name: B-flags, flags: "1", open: "0", probe: old }
+          - { name: C-open, flags: "0", open: "1", probe: old }
+          - { name: D-newprobe, flags: "0", open: "0", probe: new }
+    name: reg (${{ matrix.name }})
+    runs-on: macos-15
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: mac/voice_probe
+    steps:
+      - uses: actions/checkout@v4
+      - name: Сборка
+        run: |
+          brew install xcodegen >/dev/null
+          mv Extension/CatVoiceUnit.swift tools/CatVoiceUnit.swift.off
+          cp tools/legacy_ProbeVoice.swift.txt Extension/ProbeVoice.swift
+          sed -i '' -e 's/name: "CatVoice: Voices"/name: "CatVoice: Probe"/' -e 's/description: CatVoice voices/description: CatVoice probe voice/' \
+            -e '/network.client/d' -e '/temporary-exception/d' -e '/\/.local\/state\/catvoice\//d' project.yml
+          sed -n '/AudioComponents/,$p' project.yml
+          xcodegen generate
+          if [ "${{ matrix.flags }}" = 1 ]; then X=(OTHER_SWIFT_FLAGS=""); else X=(); fi
+          xcodebuild -project CatVoiceProbe.xcodeproj -target CatVoiceProbe -configuration Release \
+            SYMROOT="$PWD/build" CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= "${X[@]}" build | tail -3
+          B=build/Release/CatVoiceProbe.app
+          codesign --force --sign - --entitlements Extension/Extension.entitlements "$B/Contents/PlugIns/CatVoiceProbeVoice.appex"
+          codesign --force --sign - --entitlements App/App.entitlements "$B"
+          codesign --verify --deep --strict "$B"
+          if [ "${{ matrix.probe }}" = old ]; then cp tools/legacy_probe.swift.txt /tmp/p.swift; else cp tools/probe.swift /tmp/p.swift; fi
+          swiftc -O /tmp/p.swift -o probe 2>/dev/null
+      - name: Установка и проверка
+        run: |
+          cp -R build/Release/CatVoiceProbe.app /Applications/
+          if [ "${{ matrix.open }}" = 1 ]; then open /Applications/CatVoiceProbe.app; sleep 8; else sleep 4; fi
+          if [ "${{ matrix.probe }}" = old ]; then ./probe; else ./probe list; fi | grep -E "FOUND|SAMPLES|AV:|AU:" || true
+          sleep 20
+          echo "--- через 20 с"
+          if [ "${{ matrix.probe }}" = old ]; then ./probe; else ./probe list; fi | grep -E "FOUND|SAMPLES" || true
