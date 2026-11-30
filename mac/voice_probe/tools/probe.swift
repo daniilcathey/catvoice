@@ -22,6 +22,60 @@ func wait(_ seconds: Double, until done: () -> Bool) {
     while Date() < deadline && !done() { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
 }
 
+/// Синтез через AVSpeechSynthesizer.write → WAV. Типы — на уровне файла: локальные классы внутри case
+/// верхнего уровня с замыканием write() падали (Segmentation fault, CI 30.11).
+final class AVRun: NSObject, AVSpeechSynthesizerDelegate {
+    let voice: AVSpeechSynthesisVoice
+    let url: URL
+    let synth = AVSpeechSynthesizer()
+    let lock = NSLock()
+    var samples = 0, rate = 0.0, first = -1.0, total = 0.0, finished = false
+    var file: AVAudioFile?
+    var err: String?
+
+    init(voice: AVSpeechSynthesisVoice, url: URL) {
+        self.voice = voice
+        self.url = url
+        super.init()
+        synth.delegate = self
+    }
+
+    func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) {
+        lock.lock(); finished = true; lock.unlock()
+    }
+
+    func take(_ buf: AVAudioBuffer, _ t0: Date) {
+        lock.lock(); defer { lock.unlock() }
+        guard let pcm = buf as? AVAudioPCMBuffer else { return }
+        if pcm.frameLength == 0 { finished = true; return }
+        if first < 0 { first = Date().timeIntervalSince(t0); print("  первый буфер: \(pcm.format)") }
+        samples += Int(pcm.frameLength)
+        rate = pcm.format.sampleRate
+        do {
+            if file == nil {
+                file = try AVAudioFile(forWriting: url, settings: [
+                    AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: pcm.format.sampleRate,
+                    AVNumberOfChannelsKey: pcm.format.channelCount, AVLinearPCMBitDepthKey: 16,
+                    AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
+                ], commonFormat: pcm.format.commonFormat, interleaved: pcm.format.isInterleaved)
+            }
+            try file?.write(from: pcm)
+        } catch { err = "\(error)" }
+    }
+
+    func run(_ text: String) {
+        let t0 = Date()
+        let utt = AVSpeechUtterance(string: text)
+        utt.voice = voice
+        synth.write(utt) { [self] buf in take(buf, t0) }
+        wait(120) { lock.lock(); defer { lock.unlock() }; return finished }
+        lock.lock()
+        total = Date().timeIntervalSince(t0)
+        file = nil   // закрыть WAV
+        lock.unlock()
+    }
+}
+
 switch mode {
 case "list":
     let desc = AudioComponentDescription(componentType: 0x6175_7370, componentSubType: 0, componentManufacturer: 0,
@@ -46,49 +100,11 @@ case "list":
 
 case "av":
     guard args.count >= 4, let voice = avVoice(args[2]) else { print("нет голоса \(args.count > 2 ? args[2] : "")"); exit(2) }
-    let url = URL(fileURLWithPath: args[3])
-    let text = args.count > 4 ? args[4] : defaultText
-    final class St { var samples = 0; var rate = 0.0; var first: Double = -1; var finished = false; var file: AVAudioFile?; var err: String? }
-    let st = St()
-    let lock = NSLock()
-    final class Del: NSObject, AVSpeechSynthesizerDelegate {
-        let onFinish: () -> Void
-        init(_ f: @escaping () -> Void) { onFinish = f }
-        func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) { onFinish() }
-    }
-    let t0 = Date()
-    let synth = AVSpeechSynthesizer()
-    let del = Del { lock.lock(); st.finished = true; lock.unlock() }
-    synth.delegate = del
-    let utt = AVSpeechUtterance(string: text)
-    utt.voice = voice
-    synth.write(utt) { buf in
-        lock.lock(); defer { lock.unlock() }
-        guard let pcm = buf as? AVAudioPCMBuffer else { return }
-        if pcm.frameLength == 0 { st.finished = true; return }
-        if st.first < 0 { st.first = Date().timeIntervalSince(t0); print("  первый буфер: \(pcm.format)") }
-        st.samples += Int(pcm.frameLength)
-        st.rate = pcm.format.sampleRate
-        do {
-            if st.file == nil {
-                st.file = try AVAudioFile(forWriting: url, settings: [
-                    AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: pcm.format.sampleRate,
-                    AVNumberOfChannelsKey: pcm.format.channelCount, AVLinearPCMBitDepthKey: 16,
-                    AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
-                ], commonFormat: pcm.format.commonFormat, interleaved: pcm.format.isInterleaved)
-            }
-            try st.file?.write(from: pcm)
-        } catch { st.err = "\(error)" }
-    }
-    wait(120) { lock.lock(); defer { lock.unlock() }; return st.finished }
-    lock.lock()
-    let total = Date().timeIntervalSince(t0)
-    let dur = st.rate > 0 ? Double(st.samples) / st.rate : 0
-    st.file = nil
-    print(String(format: "AV %@: SAMPLES=%d RATE=%.0f DUR=%.2f FIRST=%.2f TOTAL=%.2f finished=%@ %@",
-                 args[2], st.samples, st.rate, dur, st.first, total, "\(st.finished)", st.err ?? ""))
-    lock.unlock()
-    exit(st.samples > 0 ? 0 : 3)
+    let r = AVRun(voice: voice, url: URL(fileURLWithPath: args[3]))
+    r.run(args.count > 4 ? args[4] : defaultText)
+    print("AV \(args[2]): SAMPLES=\(r.samples) RATE=\(Int(r.rate)) DUR=\(String(format: "%.2f", r.rate > 0 ? Double(r.samples) / r.rate : 0)) "
+          + "FIRST=\(String(format: "%.2f", r.first)) TOTAL=\(String(format: "%.2f", r.total)) finished=\(r.finished) \(r.err ?? "")")
+    exit(r.samples > 0 ? 0 : 3)
 
 case "ns":
     guard args.count >= 4, let voice = avVoice(args[2]) else { print("нет голоса \(args.count > 2 ? args[2] : "")"); exit(2) }
