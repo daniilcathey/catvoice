@@ -1,6 +1,6 @@
-# Диагностика шага 2: почему голос не появляется в системе в mac-speak. Без сервера, только регистрация.
-# 1-й прогон (A–D): голос-тон шага 1 виден при OTHER_SWIFT_FLAGS="", open и новой probe.
-# Теперь: E — шаг 1 с переменными окружения mac-speak; F — build.sh (полный код) без них; G — build.sh с ними.
+# Диагностика шага 2: почему голос не появляется в системе. Без сервера, только регистрация.
+# Прогон 1 (A–D) и 2 (E–G): голос-тон шага 1, собранный командами в workflow, виден всегда (и с окружением mac-speak);
+# собранный build.sh — нет (и полный код, и код шага 1). Теперь: одно и то же (код шага 1) двумя способами + разбор пакетов.
 name: mac-reg
 on:
   push:
@@ -12,11 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: E-step1-env, how: step1, env: "1" }
-          - { name: F-full, how: buildsh, env: "0" }
-          - { name: G-full-env, how: buildsh, env: "1" }
-    name: reg (${{ matrix.name }})
+        how: [inline, buildsh]
+    name: reg (${{ matrix.how }})
     runs-on: macos-15
     timeout-minutes: 20
     defaults:
@@ -25,18 +22,10 @@ jobs:
         working-directory: mac/voice_probe
     steps:
       - uses: actions/checkout@v4
-      - name: Переменные окружения как в mac-speak
-        if: matrix.env == '1'
-        run: |
-          echo "PKG=/Users/runner/cv_pkg" >> "$GITHUB_ENV"
-          echo "VENV=/Users/runner/cv_venv" >> "$GITHUB_ENV"
-          echo "APP=/Applications/CatVoiceProbe.app" >> "$GITHUB_ENV"
-          echo "OUT=$GITHUB_WORKSPACE/out" >> "$GITHUB_ENV"
-          echo "CV_VARIANT=full" >> "$GITHUB_ENV"
       - name: Сборка
         run: |
           brew install xcodegen >/dev/null
-          if [ "${{ matrix.how }}" = step1 ]; then
+          if [ "${{ matrix.how }}" = inline ]; then
             mv Extension/CatVoiceUnit.swift tools/CatVoiceUnit.swift.off
             cp tools/legacy_ProbeVoice.swift.txt Extension/ProbeVoice.swift
             sed -i '' -e 's/name: "CatVoice: Voices"/name: "CatVoice: Probe"/' -e 's/description: CatVoice voices/description: CatVoice probe voice/' \
@@ -48,10 +37,19 @@ jobs:
             codesign --force --sign - --entitlements Extension/Extension.entitlements "$B/Contents/PlugIns/CatVoiceProbeVoice.appex"
             codesign --force --sign - --entitlements App/App.entitlements "$B"
           else
-            bash build.sh
+            CV_VARIANT=legacyall bash build.sh
           fi
           swiftc -O tools/probe.swift -o probe 2>/dev/null
-          env | grep -E "^(PKG|VENV|APP|OUT|CV_VARIANT)=" || echo "без переменных"
+      - name: Разбор пакета
+        run: |
+          B=build/Release/CatVoiceProbe.app; E="$B/Contents/PlugIns/CatVoiceProbeVoice.appex"
+          echo "=== файлы"; (cd "$B" && find . -type f | sort | while read f; do echo "$(stat -f %z "$f") $f"; done)
+          echo "=== Info.plist расширения"; plutil -convert xml1 -o - "$E/Contents/Info.plist"
+          echo "=== Info.plist приложения"; plutil -convert xml1 -o - "$B/Contents/Info.plist"
+          echo "=== подпись расширения"; codesign -dvvv --entitlements :- "$E" 2>&1 | grep -vE "CDHash|Hash|Timestamp|Signed Time|^Executable"
+          echo "=== подпись приложения"; codesign -dvvv "$B" 2>&1 | grep -E "Identifier|Format|flags|Sealed|Internal"
+          echo "=== символы фабрики"; nm "$E/Contents/MacOS/CatVoiceProbeVoice" | grep -iE "Factory|NSExtensionMain|_main$" | head
+          echo "=== otool -l: LC_MAIN / entry"; otool -l "$E/Contents/MacOS/CatVoiceProbeVoice" | grep -A3 -E "LC_MAIN|LC_BUILD_VERSION" | head -12
       - name: Установка и проверка
         run: |
           cp -R build/Release/CatVoiceProbe.app /Applications/
@@ -60,4 +58,3 @@ jobs:
           sleep 15
           echo "--- через 15 с"
           ./probe list | grep -E "FOUND" || true
-          log show --last 5m --style compact --predicate 'eventMessage CONTAINS[c] "CatVoice:"' 2>/dev/null | grep -E "speechVoices|AU создан|не создан" | tail -5 || true
