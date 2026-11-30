@@ -22,6 +22,7 @@ STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.
 D = os.path.join(STATE, "mac")
 REQ, OUT = os.path.join(D, "req"), os.path.join(D, "out")
 ALIVE = os.path.join(D, "relay.alive")
+KEEP = os.environ.get("CATVOICE_KEEP_PCM")   # для проверки: копия звука сервера как есть (<n>_<голос>.pcm)
 
 
 def log(*a):
@@ -71,6 +72,9 @@ def serve(rid, path, port, key, counter):
                 data = read_exact(s, n) if n else b""
                 if kind == b"A":
                     pcm.write(data)
+                    if KEEP:
+                        with open(os.path.join(KEEP, f"{counter}_{req['voice']}.pcm"), "ab") as k:
+                            k.write(data)
                     pcm_bytes += len(data)
                 elif kind in (b"E", b"X"):
                     end = json.loads(data or b"{}")

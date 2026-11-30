@@ -71,13 +71,15 @@ jobs:
       - name: Сервер CatVoice и посредник
         run: |
           cd "$PKG/catvoice"
+          "$VENV/bin/python" -X utf8 "$GITHUB_WORKSPACE/mac/voice_probe/tools/patch_textprep.py" "$PKG/catvoice/server/textprep.py"
           nohup "$VENV/bin/python" -X utf8 server/catvoice_server.py --listen tcp:127.0.0.1:47231 --threads 2 \
             > "$RUNNER_TEMP/server.out" 2>&1 &
           echo $! > "$RUNNER_TEMP/server.pid"
           t0=$(date +%s)
           "$VENV/bin/python" "$GITHUB_WORKSPACE/mac/voice_probe/tools/cv_ping.py" 400 || { tail -60 "$RUNNER_TEMP/server.out"; exit 1; }
           echo "старт сервера до готовности: $(( $(date +%s) - t0 )) с"
-          nohup python3 -X utf8 "$GITHUB_WORKSPACE/mac/voice_probe/tools/mac_relay.py" > "$RUNNER_TEMP/relay.out" 2>&1 &
+          mkdir -p "$OUT/raw"   # звук сервера как есть — сверить с тем, что отдало расширение
+          CATVOICE_KEEP_PCM="$OUT/raw" nohup python3 -X utf8 "$GITHUB_WORKSPACE/mac/voice_probe/tools/mac_relay.py" > "$RUNNER_TEMP/relay.out" 2>&1 &
           echo $! > "$RUNNER_TEMP/relay.pid"
           sleep 2; ls -la ~/.local/state/catvoice/mac/
 

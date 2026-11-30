@@ -209,21 +209,25 @@ final class CatVoiceSynthAudioUnit: AVSpeechSynthesisProviderAudioUnit {
             guard let raw = abl[0].mData else { return kAudioUnitErr_InvalidParameter }
             let out = raw.assumingMemoryBound(to: Float32.self)
             self.cond.lock()
-            // Синтез быстрее речи; ждём первый кусок (или конец), но не дольше 30 с.
+            // Буфер отдаём всегда полным (как в образце Apple): неполный буфер посреди речи система теряла —
+            // щелчок на 0,17 с, ~180 сэмплов пропало (автор 30.11). Синтез быстрее речи — ждём, пока наберётся
+            // frameCount сэмплов или придёт конец, но не дольше 30 с; хвост последнего буфера — тишина.
+            let want = Int(frameCount)
             let deadline = Date().addingTimeInterval(30)
-            while self.pcm.count == self.readPos && !self.done {
+            while self.pcm.count - self.readPos < want && !self.done {
                 if !self.cond.wait(until: deadline) { self.done = true }
             }
-            let n = min(Int(frameCount), self.pcm.count - self.readPos)
+            let n = min(want, self.pcm.count - self.readPos)
             if n > 0 {
                 self.pcm.withUnsafeBufferPointer { p in
                     for i in 0..<n { out[i] = p[self.readPos + i] }
                 }
                 self.readPos += n
             }
+            for i in max(n, 0)..<want { out[i] = 0 }
             let finished = self.done && self.readPos >= self.pcm.count
             self.cond.unlock()
-            abl[0].mDataByteSize = UInt32(n * MemoryLayout<Float32>.size)
+            abl[0].mDataByteSize = UInt32(want * MemoryLayout<Float32>.size)
             if finished { actionFlags.pointee = .offlineUnitRenderAction_Complete }
             return noErr
         }
