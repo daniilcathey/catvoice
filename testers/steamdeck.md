@@ -3,7 +3,7 @@
 Нужны добровольцы со Steam Deck (или любым Linux), у кого стоит WoW Forever. Цель — проверить, заговорит ли озвучка
 чата живыми голосами CatVoice под Linux. Если не заговорит — это тоже ценный результат, присылайте как есть.
 
-**Что понадобится:** Steam Deck с WoW Forever (через Steam/Proton, Lutris, Heroic или Bottles), около 3 ГБ свободного
+**Что понадобится:** Steam Deck с WoW Forever (через Steam/Proton, PortProton, Lutris, Heroic или Bottles), около 3 ГБ свободного
 места, интернет, 20–30 минут. Пароль администратора не нужен — всё ставится в домашнюю папку.
 
 ## 1. Рабочий стол и терминал
@@ -68,7 +68,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 - скриншот `/catchat check`;
 - текст `/catchat report` (кнопка «Скопировать» в окне);
 - в двух словах: звучит ли, как быстро после сообщения, не тормозит ли игра; модель Деки (LCD/OLED); через что запущен
-  WoW (Steam, Lutris, Heroic…);
+  WoW (Steam, PortProton, Lutris, Heroic…);
 - журнал синтезатора — вывод команды:
   ```
   tail -n 80 ~/.local/state/catvoice/logs/server.log
