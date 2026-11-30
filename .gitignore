@@ -5,3 +5,4 @@ mac/voice_probe/probe
 mac/voice_probe/*.xcodeproj/
 mac/voice_probe/*/Info.plist
 mac/voice_probe/*/*.entitlements
+__pycache__/
