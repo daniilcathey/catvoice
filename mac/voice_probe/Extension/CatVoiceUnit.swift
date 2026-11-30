@@ -1,8 +1,11 @@
 // Голоса CatVoice для macOS: расширение Speech Synthesis Provider — тонкий клиент, как CatVoiceEngine.dll на Windows.
-// Текст из запроса системы уходит на сервер CatVoice (catvoice_server.py, TCP 127.0.0.1:47231 — тот же протокол,
-// что у DLL под Wine: 4 байта длины + JSON с ключом «auth»; ответ — кадры «вид + 4 байта длины + данные»,
-// A — PCM s16le 24 000 Гц моно, E — конец, X — ошибка). Звук отдаётся системе по мере прихода.
-// Сервер не отвечает — фраза заканчивается тишиной, расширение не падает.
+// Права сети у расширения быть не может: с com.apple.security.network.client macOS прячет его голоса (проверено в CI
+// 30.11). Поэтому запрос идёт файлом через посредника (tools/mac_relay.py, обычный процесс рядом с сервером):
+//   расширение → ~/.local/state/catvoice/mac/req/<id>.json {voice, text, rate}
+//   посредник → сервер CatVoice (TCP 127.0.0.1:47231, протокол движка: длина + JSON с ключом; кадры A/E/X)
+//   посредник → mac/out/<id>.pcm (PCM s16le 24 000 Гц моно, дописывается по мере синтеза), в конце mac/out/<id>.end
+// Песочнице открыта только папка mac/ (исключение home-relative-path.read-write). Посредник не запущен или молчит —
+// фраза заканчивается тишиной, расширение не падает.
 import AVFoundation
 import CoreAudioKit
 import Darwin
@@ -14,20 +17,13 @@ public class AudioUnitFactory: NSObject, AUAudioUnitFactory {
     public func beginRequest(with context: NSExtensionContext) {}
 
     public func createAudioUnit(with componentDescription: AudioComponentDescription) throws -> AUAudioUnit {
-        NSLog("CatVoice: createAudioUnit")
-        do {
-            let u = try CatVoiceSynthAudioUnit(componentDescription: componentDescription, options: [])
-            NSLog("CatVoice: AU создан, %.0f Гц", CVConfig.sampleRate)
-            unit = u
-            return u
-        } catch {
-            NSLog("CatVoice: AU не создан: %@", "\(error)")
-            throw error
-        }
+        let u = try CatVoiceSynthAudioUnit(componentDescription: componentDescription, options: [])
+        unit = u
+        return u
     }
 }
 
-// MARK: - Голоса и ключ
+// MARK: - Голоса и папка обмена
 
 struct CVVoice {
     let id: String
@@ -35,31 +31,22 @@ struct CVVoice {
 }
 
 enum CVConfig {
-    static let port: UInt16 = 47231
-    #if CV_SR22050
-    static let sampleRate = 22050.0   // проба: частота голоса-тона шага 1 (звук сервера тогда звучит выше — только для проверки)
-    #else
     static let sampleRate = 24000.0
-    #endif
     /// Голоса сервера (voices.json) — вшиты при сборке: tools/gen_voices.py → VoicesList.swift.
     static let voices: [CVVoice] = CVVoicesList.all
 
-    /// Ключ запросов сервера: ~/.local/state/catvoice/auth.key (чтение разрешено исключением песочницы),
-    /// запасной путь — папка контейнера расширения.
-    static func authKey() -> String? {
-        var paths: [String] = []
-        if let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir {
-            paths.append(String(cString: dir) + "/.local/state/catvoice/auth.key")
-        }
-        paths.append(NSHomeDirectory() + "/auth.key")
-        for p in paths {
-            if let s = try? String(contentsOfFile: p, encoding: .ascii) {
-                let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !t.isEmpty { return t }
-            }
-        }
-        NSLog("CatVoice: нет ключа auth.key (%@)", paths.joined(separator: ", "))
-        return nil
+    /// ~/.local/state/catvoice/mac — настоящий дом (в песочнице NSHomeDirectory() — папка контейнера).
+    static let dir: String = {
+        var home = NSHomeDirectory()
+        if let pw = getpwuid(getuid()), let d = pw.pointee.pw_dir { home = String(cString: d) }
+        return home + "/.local/state/catvoice/mac"
+    }()
+
+    /// Посредник жив, если обновлял relay.alive не позже 5 с назад.
+    static func relayAlive() -> Bool {
+        guard let a = try? FileManager.default.attributesOfItem(atPath: dir + "/relay.alive"),
+              let m = a[.modificationDate] as? Date else { return false }
+        return Date().timeIntervalSince(m) < 5
     }
 }
 
@@ -76,81 +63,6 @@ enum CVText {
     }
 }
 
-// MARK: - TCP 127.0.0.1
-
-final class CVClient {
-    private var fd: Int32 = -1
-    private let lock = NSLock()
-
-    func connect() -> Bool {
-        let s = socket(AF_INET, SOCK_STREAM, 0)
-        guard s >= 0 else { return false }
-        var one: Int32 = 1
-        setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
-        var tv = timeval(tv_sec: 30, tv_usec: 0)
-        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-        setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-        var addr = sockaddr_in()
-        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = CVConfig.port.bigEndian
-        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
-        let r = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(s, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
-        if r != 0 {
-            NSLog("CatVoice: сервер не отвечает (connect errno %d)", errno)
-            Darwin.close(s)
-            return false
-        }
-        lock.lock(); fd = s; lock.unlock()
-        return true
-    }
-
-    func sendAll(_ data: Data) -> Bool {
-        lock.lock(); let s = fd; lock.unlock()
-        guard s >= 0 else { return false }
-        return data.withUnsafeBytes { (p: UnsafeRawBufferPointer) -> Bool in
-            var off = 0
-            while off < p.count {
-                let n = send(s, p.baseAddress! + off, p.count - off, 0)
-                if n <= 0 { return false }
-                off += n
-            }
-            return true
-        }
-    }
-
-    func readExact(_ count: Int) -> Data? {
-        lock.lock(); let s = fd; lock.unlock()
-        guard s >= 0 else { return nil }
-        var out = Data(count: count)
-        var off = 0
-        let ok = out.withUnsafeMutableBytes { (p: UnsafeMutableRawBufferPointer) -> Bool in
-            while off < count {
-                let n = recv(s, p.baseAddress! + off, count - off, 0)
-                if n <= 0 { return false }
-                off += n
-            }
-            return true
-        }
-        return ok ? out : nil
-    }
-
-    /// Отмена из другого потока: recv в потоке запроса сразу вернёт ошибку.
-    func cancel() {
-        lock.lock(); let s = fd; lock.unlock()
-        if s >= 0 { shutdown(s, SHUT_RDWR) }
-    }
-
-    func close() {
-        lock.lock(); let s = fd; fd = -1; lock.unlock()
-        if s >= 0 { Darwin.close(s) }
-    }
-}
-
 // MARK: - Audio Unit
 
 final class CatVoiceSynthAudioUnit: AVSpeechSynthesisProviderAudioUnit {
@@ -162,7 +74,6 @@ final class CatVoiceSynthAudioUnit: AVSpeechSynthesisProviderAudioUnit {
     private var readPos = 0
     private var done = true
     private var gen = 0
-    private var client: CVClient?
 
     override init(componentDescription: AudioComponentDescription,
                   options: AudioComponentInstantiationOptions = []) throws {
@@ -176,22 +87,13 @@ final class CatVoiceSynthAudioUnit: AVSpeechSynthesisProviderAudioUnit {
 
     override var speechVoices: [AVSpeechSynthesisProviderVoice] {
         get {
-            let list = CVConfig.voices.map { v -> AVSpeechSynthesisProviderVoice in
-                #if CV_ASCII   // проба: латинские имена, размер и версия как у голоса-тона шага 1
-                let pv = AVSpeechSynthesisProviderVoice(name: "CatVoice " + v.id, identifier: v.id,
-                                                        primaryLanguages: ["ru-RU"], supportedLanguages: ["ru-RU"])
-                pv.version = "1.0"
-                pv.voiceSize = 1_000_000
-                #else
+            CVConfig.voices.map { v in
                 let pv = AVSpeechSynthesisProviderVoice(name: v.name, identifier: v.id,
                                                         primaryLanguages: ["ru-RU"], supportedLanguages: ["ru-RU"])
                 pv.version = "0.2.0"
                 pv.voiceSize = 450_000_000
-                #endif
                 return pv
             }
-            NSLog("CatVoice: speechVoices %d", list.count)
-            return list
         }
         set {}
     }
@@ -200,20 +102,17 @@ final class CatVoiceSynthAudioUnit: AVSpeechSynthesisProviderAudioUnit {
         let ssml = request.ssmlRepresentation
         let voice = request.voice.identifier.components(separatedBy: ".").last ?? "human-m"
         let text = CVText.plain(fromSSML: ssml)
-        NSLog("CatVoice: synth voice=%@ (%@) ssml=%@", voice, request.voice.identifier, ssml)
-        let c = CVClient()
+        NSLog("CatVoice: synth voice=%@ ssml=%@", voice, ssml)
         cond.lock()
         gen += 1
         let my = gen
-        client?.cancel()
-        client = c
         pcm.removeAll(keepingCapacity: true)
         readPos = 0
         done = text.isEmpty
         cond.broadcast()
         cond.unlock()
         if text.isEmpty { return }
-        Thread.detachNewThread { [weak self] in self?.fetch(c, my, voice, text) }
+        Thread.detachNewThread { [weak self] in self?.fetch(my, voice, text) }
     }
 
     override func cancelSpeechRequest() {
@@ -222,10 +121,13 @@ final class CatVoiceSynthAudioUnit: AVSpeechSynthesisProviderAudioUnit {
         done = true
         pcm.removeAll(keepingCapacity: true)
         readPos = 0
-        client?.cancel()
-        client = nil
         cond.broadcast()
         cond.unlock()
+    }
+
+    private func current(_ my: Int) -> Bool {
+        cond.lock(); defer { cond.unlock() }
+        return gen == my
     }
 
     private func finish(_ my: Int) {
@@ -235,45 +137,69 @@ final class CatVoiceSynthAudioUnit: AVSpeechSynthesisProviderAudioUnit {
         cond.unlock()
     }
 
-    private func fetch(_ c: CVClient, _ my: Int, _ voice: String, _ text: String) {
-        defer { c.close(); finish(my) }
-        guard c.connect() else { return }
-        var req: [String: Any] = ["op": "speak", "id": my, "voice": voice, "text": text, "rate": 0]
-        if let key = CVConfig.authKey() { req["auth"] = key }
-        guard let body = try? JSONSerialization.data(withJSONObject: req) else { return }
-        var len = UInt32(body.count).littleEndian
-        var packet = Data(bytes: &len, count: 4)
-        packet.append(body)
-        guard c.sendAll(packet) else { return }
+    private func fetch(_ my: Int, _ voice: String, _ text: String) {
+        defer { finish(my) }
+        let fm = FileManager.default
+        let dir = CVConfig.dir
+        guard CVConfig.relayAlive() else {
+            NSLog("CatVoice: посредник не запущен (%@) — тишина", dir)
+            return
+        }
+        let id = UUID().uuidString
+        let req = dir + "/req/" + id, pcmPath = dir + "/out/" + id + ".pcm", endPath = dir + "/out/" + id + ".end"
+        defer {
+            try? fm.removeItem(atPath: pcmPath)
+            try? fm.removeItem(atPath: endPath)
+        }
+        guard let body = try? JSONSerialization.data(withJSONObject: ["voice": voice, "text": text, "rate": 0]),
+              fm.createFile(atPath: req + ".tmp", contents: body),
+              (try? fm.moveItem(atPath: req + ".tmp", toPath: req + ".json")) != nil else {
+            NSLog("CatVoice: не записать запрос в %@", dir)
+            return
+        }
+        var offset: UInt64 = 0
+        var carry = Data()
+        var lastProgress = Date()
+        let started = Date()
         while true {
-            guard let head = c.readExact(5) else { return }
-            let kind = head[head.startIndex]
-            let n = head.subdata(in: (head.startIndex + 1)..<(head.startIndex + 5)).withUnsafeBytes {
-                Int(UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self)))
+            if !current(my) {
+                fm.createFile(atPath: req + ".cancel", contents: Data())
+                return
             }
-            guard n >= 0, n <= 32 * 1024 * 1024, let payload = n > 0 ? c.readExact(n) : Data() else { return }
-            switch kind {
-            case UInt8(ascii: "A"):
-                let count = payload.count / 2
-                var f = [Float](repeating: 0, count: count)
-                payload.withUnsafeBytes { (p: UnsafeRawBufferPointer) in
-                    for i in 0..<count {
-                        f[i] = Float(Int16(littleEndian: p.loadUnaligned(fromByteOffset: 2 * i, as: Int16.self))) / 32768
+            let ended = fm.fileExists(atPath: endPath)   // .end пишется после последнего куска звука
+            if let h = FileHandle(forReadingAtPath: pcmPath) {
+                h.seek(toFileOffset: offset)
+                let chunk = h.readDataToEndOfFile()
+                h.closeFile()
+                if !chunk.isEmpty {
+                    offset += UInt64(chunk.count)
+                    lastProgress = Date()
+                    carry.append(chunk)
+                    let count = carry.count / 2
+                    var f = [Float](repeating: 0, count: count)
+                    carry.withUnsafeBytes { (p: UnsafeRawBufferPointer) in
+                        for i in 0..<count {
+                            f[i] = Float(Int16(littleEndian: p.loadUnaligned(fromByteOffset: 2 * i, as: Int16.self))) / 32768
+                        }
                     }
+                    carry = carry.count % 2 == 1 ? carry.suffix(1) : Data()
+                    cond.lock()
+                    if gen == my { pcm.append(contentsOf: f) }
+                    cond.broadcast()
+                    cond.unlock()
                 }
-                cond.lock()
-                if gen == my { pcm.append(contentsOf: f) }
-                cond.broadcast()
-                cond.unlock()
-            case UInt8(ascii: "E"):
-                NSLog("CatVoice: готово %@", String(data: payload, encoding: .utf8) ?? "")
-                return
-            case UInt8(ascii: "X"):
-                NSLog("CatVoice: ошибка сервера %@", String(data: payload, encoding: .utf8) ?? "")
-                return
-            default:
-                continue
             }
+            if ended {
+                let end = (try? String(contentsOfFile: endPath, encoding: .utf8)) ?? ""
+                NSLog("CatVoice: готово за %.2f с: %@", Date().timeIntervalSince(started), end)
+                return
+            }
+            if Date().timeIntervalSince(lastProgress) > 20 {
+                NSLog("CatVoice: посредник молчит 20 с — тишина")
+                fm.createFile(atPath: req + ".cancel", contents: Data())
+                return
+            }
+            usleep(10_000)
         }
     }
 

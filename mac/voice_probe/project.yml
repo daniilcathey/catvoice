@@ -1,5 +1,5 @@
 # Голоса CatVoice на macOS: расширение Speech Synthesis Provider с бесплатной (ad-hoc) подписью — тонкий клиент
-# сервера CatVoice (TCP 127.0.0.1:47231, ключ ~/.local/state/catvoice/auth.key). Голоса — Extension/voices.json сервера. Сборка: xcodegen generate && xcodebuild -target CatVoiceProbe (см. .github/workflows/mac-probe.yml).
+# сервера CatVoice через посредника tools/mac_relay.py (файлы в ~/.local/state/catvoice/mac). Голоса — voices.json сервера. Сборка: xcodegen generate && xcodebuild -target CatVoiceProbe (см. .github/workflows/mac-probe.yml).
 name: CatVoiceProbe
 options:
   deploymentTarget:
@@ -60,6 +60,6 @@ targets:
       path: Extension/Extension.entitlements
       properties:
         com.apple.security.app-sandbox: true
-        com.apple.security.network.client: true
-        com.apple.security.temporary-exception.files.home-relative-path.read-only:
-          - /.local/state/catvoice/
+        # права сети нет и быть не может: с ним macOS прячет голоса расширения (CI 30.11) — обмен файлами через посредника
+        com.apple.security.temporary-exception.files.home-relative-path.read-write:
+          - /.local/state/catvoice/mac/
