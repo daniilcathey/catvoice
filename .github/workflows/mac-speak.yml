@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [full, sr22050]
+        variant: [full, legacy]
     name: speak (${{ matrix.variant }})
     runs-on: macos-15
     timeout-minutes: 60

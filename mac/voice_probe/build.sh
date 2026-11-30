@@ -5,6 +5,10 @@
 set -eo pipefail
 cd "$(dirname "$0")"
 command -v xcodegen >/dev/null || brew install xcodegen
+if [ "$CV_VARIANT" = legacy ]; then   # проба: код голоса-тона шага 1 при нынешнем проекте
+  mv Extension/CatVoiceUnit.swift tools/CatVoiceUnit.swift.off
+  cp tools/legacy_ProbeVoice.swift.txt Extension/ProbeVoice.swift
+fi
 xcodegen generate
 FLAGS=""
 [ "$CV_VARIANT" = ascii ] && FLAGS="-DCV_ASCII"
