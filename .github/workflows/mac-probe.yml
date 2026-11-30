@@ -91,3 +91,31 @@ jobs:
             mac/voice_probe/probe_*.txt
             mac/voice_probe/pk.txt
           if-no-files-found: warn
+
+  # Какой минимум нужен игроку: чистая машина, только копия .app, дальше по шагу (stages.sh).
+  stages:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: home-apps, dest: "~/Applications", mode: "" }
+          - { name: quarantine, dest: "/Applications", mode: quarantine }
+    name: stages (${{ matrix.name }})
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: mac/voice_probe
+    steps:
+      - uses: actions/checkout@v4
+      - name: Сборка
+        run: bash build.sh
+      - name: Шаги
+        run: bash stages.sh ${{ matrix.dest }} ${{ matrix.mode }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stages-${{ matrix.name }}
+          path: mac/voice_probe/stage_*.txt
+          if-no-files-found: warn
