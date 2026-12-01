@@ -1,7 +1,7 @@
-// Проверка голосов CatVoice в системе без игры.
-//   probe list                         — наши голоса в AVSpeechSynthesisVoice и NSSpeechSynthesizer (FOUND_AV/FOUND_NS)
-//   probe av <голос> <файл.wav> [текст] — синтез через AVSpeechSynthesizer.write → WAV; SAMPLES, DUR, FIRST, TOTAL
-//   probe ns <голос> <файл.aiff> [текст] — синтез через NSSpeechSynthesizer.startSpeaking(_:to:); DUR, TOTAL
+// cvcheck — проверка голосов CatVoice в системе без игры (её зовёт mac/check.sh установщика; собирается build.sh).
+//   cvcheck list                                 — наши голоса в AVSpeechSynthesisVoice и NSSpeechSynthesizer
+//   cvcheck av <голос> <файл.wav> [текст] [rate]  — AVSpeechSynthesizer.write → WAV; rate — AVSpeechUtterance.rate 0…1
+//   cvcheck ns <голос> <файл.aiff> [текст] [rate] — NSSpeechSynthesizer.startSpeaking(_:to:); rate — слов в минуту
 // <голос> — id сервера (human-m, orc-f…). Код выхода 0 — есть звук.
 import AppKit
 import AVFoundation
@@ -63,10 +63,11 @@ final class AVRun: NSObject, AVSpeechSynthesizerDelegate {
         } catch { err = "\(error)" }
     }
 
-    func run(_ text: String) {
+    func run(_ text: String, rate: Float?) {
         let t0 = Date()
         let utt = AVSpeechUtterance(string: text)
         utt.voice = voice
+        if let r = rate { utt.rate = r }
         synth.write(utt) { [self] buf in take(buf, t0) }
         wait(120) { lock.lock(); defer { lock.unlock() }; return finished }
         lock.lock()
@@ -95,13 +96,13 @@ case "list":
         print("  NS: \(a[.name] as? String ?? "?") | \(v.rawValue) | \(a[.localeIdentifier] as? String ?? "?")")
     }
     print("NSSpeechSynthesizer.availableVoices: \(ns.count), наших \(nsOurs)")
-    print("FOUND_AV=\(!avOurs.isEmpty) FOUND_NS=\(nsOurs > 0)")
+    print("FOUND_AV=\(!avOurs.isEmpty) FOUND_NS=\(nsOurs > 0) COUNT_AV=\(avOurs.count) COUNT_NS=\(nsOurs)")
     exit(avOurs.isEmpty ? 2 : 0)
 
 case "av":
     guard args.count >= 4, let voice = avVoice(args[2]) else { print("нет голоса \(args.count > 2 ? args[2] : "")"); exit(2) }
     let r = AVRun(voice: voice, url: URL(fileURLWithPath: args[3]))
-    r.run(args.count > 4 ? args[4] : defaultText)
+    r.run(args.count > 4 ? args[4] : defaultText, rate: args.count > 5 ? Float(args[5]) : nil)
     print("AV \(args[2]): SAMPLES=\(r.samples) RATE=\(Int(r.rate)) DUR=\(String(format: "%.2f", r.rate > 0 ? Double(r.samples) / r.rate : 0)) "
           + "FIRST=\(String(format: "%.2f", r.first)) TOTAL=\(String(format: "%.2f", r.total)) finished=\(r.finished) \(r.err ?? "")")
     exit(r.samples > 0 ? 0 : 3)
@@ -118,6 +119,8 @@ case "ns":
     guard let ns = NSSpeechSynthesizer(voice: name) else { print("NSSpeechSynthesizer(voice:) = nil для \(voice.identifier)"); exit(4) }
     let del = NSDel()
     ns.delegate = del
+    if args.count > 5, let r = Float(args[5]) { ns.rate = r }
+    print("NS rate=\(ns.rate)")
     let t0 = Date()
     let started = ns.startSpeaking(text, to: url)
     wait(120) { del.done }

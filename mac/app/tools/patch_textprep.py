@@ -1,4 +1,4 @@
-"""Только для проверки на Mac (CI): правка чтения латиницы из F:/CatChat (30.11, «CatVoice» → «Катвойс», было «Катвоик»)
+"""Сборка пакета для Mac (package.sh): правка чтения латиницы (30.11, «CatVoice» → «Катвойс», было «Катвоик»)
 поверх textprep.py из пакета v0.2.0 — до выхода новой версии CatVoice.  python patch_textprep.py <путь к textprep.py>"""
 import sys
 
@@ -16,5 +16,8 @@ for a, b in EDITS:
     s = s.replace(a, b)
 open(p, "w", encoding="utf-8", newline="\n").write(s)
 sys.path.insert(0, p.rsplit("/", 1)[0])
-import textprep  # noqa: E402
-print("textprep:", textprep.translit_word("CatVoice"))
+try:
+    import textprep  # noqa: E402
+    print("textprep:", textprep.translit_word("CatVoice"))
+except Exception as e:  # noqa: BLE001 — проверка для журнала, не обязательна
+    print("textprep: поправлен (проверка не запустилась:", type(e).__name__, ")")

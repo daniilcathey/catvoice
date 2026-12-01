@@ -1,5 +1,5 @@
-"""Ждать готовности сервера CatVoice на TCP 127.0.0.1:47231 (тот же протокол, что у движка: 4 байта длины + JSON
-с ключом auth; ответ на ping — кадр P). python cv_ping.py [секунд] → код 0, когда ready=true."""
+"""Ждать готовности сервера CatVoice на TCP 127.0.0.1:47231 (протокол движка: 4 байта длины + JSON с ключом auth;
+ответ на ping — кадр P). Зовут mac/check.sh и установщик.  python ping.py [секунд] → код 0, когда ready=true."""
 import json
 import os
 import socket

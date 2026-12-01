@@ -1,6 +1,7 @@
-# Голоса CatVoice на macOS: расширение Speech Synthesis Provider с бесплатной (ad-hoc) подписью — тонкий клиент
-# сервера CatVoice через посредника tools/mac_relay.py (файлы в ~/.local/state/catvoice/mac). Голоса — voices.json сервера. Сборка: xcodegen generate && xcodebuild -target CatVoiceProbe (см. .github/workflows/mac-probe.yml).
-name: CatVoiceProbe
+# Голоса CatVoice на macOS: приложение-контейнер CatVoice.app и в нём расширение Speech Synthesis Provider
+# (CatVoiceVoices.appex) с бесплатной (ad-hoc) подписью — тонкий клиент сервера CatVoice через посредника mac/relay.py
+# (файлы в ~/.local/state/catvoice/mac). Голоса — voices.json сервера (tools/gen_voices.py). Сборка — build.sh.
+name: CatVoice
 options:
   deploymentTarget:
     macOS: "13.0"
@@ -11,41 +12,44 @@ settings:
     DEVELOPMENT_TEAM: ""
     ENABLE_HARDENED_RUNTIME: NO
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.0.1"
+    MARKETING_VERSION: "0.2.0"
     CURRENT_PROJECT_VERSION: "1"
     GENERATE_INFOPLIST_FILE: NO
+    ARCHS: arm64
 targets:
-  CatVoiceProbe:
+  CatVoice:
     type: application
     platform: macOS
     sources: [App]
     settings:
-      PRODUCT_BUNDLE_IDENTIFIER: com.catvoice.probe
+      PRODUCT_BUNDLE_IDENTIFIER: com.catvoice.mac
     info:
       path: App/Info.plist
       properties:
-        CFBundleDisplayName: CatVoice Probe
+        CFBundleDisplayName: CatVoice
+        CFBundleShortVersionString: $(MARKETING_VERSION)
         LSUIElement: true
     entitlements:
       path: App/App.entitlements
       properties:
         com.apple.security.app-sandbox: true
     dependencies:
-      - target: CatVoiceProbeVoice
+      - target: CatVoiceVoices
         embed: true
-  CatVoiceProbeVoice:
+  CatVoiceVoices:
     type: app-extension
     platform: macOS
     sources: [Extension]
     settings:
-      PRODUCT_BUNDLE_IDENTIFIER: com.catvoice.probe.voice
+      PRODUCT_BUNDLE_IDENTIFIER: com.catvoice.mac.voice
     info:
       path: Extension/Info.plist
       properties:
-        CFBundleDisplayName: CatVoice Probe Voice
+        CFBundleDisplayName: CatVoice Voices
+        CFBundleShortVersionString: $(MARKETING_VERSION)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.AudioUnit
-          NSExtensionPrincipalClass: CVPAudioUnitFactory
+          NSExtensionPrincipalClass: CVAudioUnitFactory
           NSExtensionAttributes:
             AudioComponents:
               - type: ausp

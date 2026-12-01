@@ -1,7 +1,7 @@
 // Голоса CatVoice для macOS: расширение Speech Synthesis Provider — тонкий клиент, как CatVoiceEngine.dll на Windows.
 // Права сети у расширения быть не может: с com.apple.security.network.client macOS прячет его голоса (проверено в CI
-// 30.11). Поэтому запрос идёт файлом через посредника (tools/mac_relay.py, обычный процесс рядом с сервером):
-//   расширение → ~/.local/state/catvoice/mac/req/<id>.json {voice, text, rate}
+// 30.11). Поэтому запрос идёт файлом через посредника (mac/relay.py, обычный процесс рядом с сервером):
+//   расширение → ~/.local/state/catvoice/mac/req/<id>.json {voice, text, rate, ssml}
 //   посредник → сервер CatVoice (TCP 127.0.0.1:47231, протокол движка: длина + JSON с ключом; кадры A/E/X)
 //   посредник → mac/out/<id>.pcm (PCM s16le 24 000 Гц моно, дописывается по мере синтеза), в конце mac/out/<id>.end
 // Песочнице открыта только папка mac/ (исключение home-relative-path.read-write). Посредник не запущен или молчит —
@@ -10,7 +10,7 @@ import AVFoundation
 import CoreAudioKit
 import Darwin
 
-@objc(CVPAudioUnitFactory)
+@objc(CVAudioUnitFactory)
 public class AudioUnitFactory: NSObject, AUAudioUnitFactory {
     var unit: AUAudioUnit?
 
@@ -48,9 +48,16 @@ enum CVConfig {
               let m = a[.modificationDate] as? Date else { return false }
         return Date().timeIntervalSince(m) < 5
     }
+
+    /// Голос сервера по идентификатору системы (…mac.voice.<id>); служебный голос говорит рассказчиком.
+    static func serverVoice(_ identifier: String) -> String {
+        let id = identifier.components(separatedBy: ".").last ?? "human-m"
+        if id == "service" { return voices.contains { $0.id == "narrator" } ? "narrator" : "human-m" }
+        return voices.contains { $0.id == id } ? id : "human-m"
+    }
 }
 
-// MARK: - SSML → текст
+// MARK: - SSML → текст и скорость
 
 enum CVText {
     static func plain(fromSSML ssml: String) -> String {
@@ -60,6 +67,41 @@ enum CVText {
         }
         s = s.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Во сколько раз быстрее обычного просит система: rate="…" у <prosody>. Значения — «150%», «+50%», «1.5»
+    /// и слова SSML; всё, что не разобрали, — 1 (обычная скорость). Вложенные <prosody> перемножаются.
+    static func speedRatio(fromSSML ssml: String) -> Double {
+        guard let re = try? NSRegularExpression(pattern: "<prosody\\b[^>]*\\brate\\s*=\\s*[\"']([^\"']*)[\"']",
+                                                options: [.caseInsensitive]) else { return 1 }
+        var ratio = 1.0
+        let ns = ssml as NSString
+        for m in re.matches(in: ssml, range: NSRange(location: 0, length: ns.length)) {
+            ratio *= parseRate(ns.substring(with: m.range(at: 1)))
+        }
+        return ratio
+    }
+
+    static func parseRate(_ raw: String) -> Double {
+        let v = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        let words: [String: Double] = ["x-slow": 0.5, "slow": 0.75, "medium": 1, "default": 1, "fast": 1.5,
+                                       "x-fast": 2]
+        if let w = words[v] { return w }
+        if v.hasSuffix("%"), let n = Double(v.dropLast()) {
+            let r = (v.hasPrefix("+") || v.hasPrefix("-")) ? (100 + n) / 100 : n / 100
+            return r > 0 ? r : 1
+        }
+        if let n = Double(v), n > 0 { return n }
+        return 1
+    }
+
+    /// Скорость для сервера — как у DLL на Windows: целое −10..10 в шкале SAPI, где ±10 — втрое быстрее/медленнее
+    /// (каждый шаг — ×3^0,1 ≈ 1,116; так игра на Windows и считает rate SpeakText). Сервер сам решает, как её
+    /// применить (--rate-step).
+    static func sapiRate(ratio: Double) -> Int {
+        guard ratio > 0, ratio.isFinite else { return 0 }
+        let r = (10 * log(ratio) / log(3)).rounded()
+        return Int(max(-10, min(10, r)))
     }
 }
 
@@ -90,7 +132,7 @@ final class CatVoiceSynthAudioUnit: AVSpeechSynthesisProviderAudioUnit {
             CVConfig.voices.map { v in
                 let pv = AVSpeechSynthesisProviderVoice(name: v.name, identifier: v.id,
                                                         primaryLanguages: ["ru-RU"], supportedLanguages: ["ru-RU"])
-                pv.version = "0.2.0"
+                pv.version = CVVoicesList.version
                 pv.voiceSize = 450_000_000
                 return pv
             }
@@ -100,9 +142,11 @@ final class CatVoiceSynthAudioUnit: AVSpeechSynthesisProviderAudioUnit {
 
     override func synthesizeSpeechRequest(_ request: AVSpeechSynthesisProviderRequest) {
         let ssml = request.ssmlRepresentation
-        let voice = request.voice.identifier.components(separatedBy: ".").last ?? "human-m"
+        let voice = CVConfig.serverVoice(request.voice.identifier)
         let text = CVText.plain(fromSSML: ssml)
-        NSLog("CatVoice: synth voice=%@ ssml=%@", voice, ssml)
+        let ratio = CVText.speedRatio(fromSSML: ssml)
+        let rate = CVText.sapiRate(ratio: ratio)
+        NSLog("CatVoice: synth voice=%@ rate=%d (×%.3f) ssml=%@", voice, rate, ratio, ssml)
         cond.lock()
         gen += 1
         let my = gen
@@ -112,7 +156,7 @@ final class CatVoiceSynthAudioUnit: AVSpeechSynthesisProviderAudioUnit {
         cond.broadcast()
         cond.unlock()
         if text.isEmpty { return }
-        Thread.detachNewThread { [weak self] in self?.fetch(my, voice, text) }
+        Thread.detachNewThread { [weak self] in self?.fetch(my, voice, text, rate, ssml) }
     }
 
     override func cancelSpeechRequest() {
@@ -137,7 +181,7 @@ final class CatVoiceSynthAudioUnit: AVSpeechSynthesisProviderAudioUnit {
         cond.unlock()
     }
 
-    private func fetch(_ my: Int, _ voice: String, _ text: String) {
+    private func fetch(_ my: Int, _ voice: String, _ text: String, _ rate: Int, _ ssml: String) {
         defer { finish(my) }
         let fm = FileManager.default
         let dir = CVConfig.dir
@@ -151,7 +195,8 @@ final class CatVoiceSynthAudioUnit: AVSpeechSynthesisProviderAudioUnit {
             try? fm.removeItem(atPath: pcmPath)
             try? fm.removeItem(atPath: endPath)
         }
-        guard let body = try? JSONSerialization.data(withJSONObject: ["voice": voice, "text": text, "rate": 0]),
+        guard let body = try? JSONSerialization.data(withJSONObject: ["voice": voice, "text": text, "rate": rate,
+                                                                     "ssml": String(ssml.prefix(400))]),
               fm.createFile(atPath: req + ".tmp", contents: body),
               (try? fm.moveItem(atPath: req + ".tmp", toPath: req + ".json")) != nil else {
             NSLog("CatVoice: не записать запрос в %@", dir)

@@ -8,7 +8,7 @@
 в конце — mac/out/<id>.end (JSON кадра E или X). Отмена — файл req/<id>.cancel.
 Живость — mac/relay.alive (обновляется раз в секунду): расширение не ждёт, если посредник не запущен.
 
-    python3 mac_relay.py [--port 47231]
+    python mac/relay.py [--port 47231]      (запускает mac/run.py из агента launchd вместе с сервером)
 """
 import argparse
 import json
@@ -23,6 +23,7 @@ D = os.path.join(STATE, "mac")
 REQ, OUT = os.path.join(D, "req"), os.path.join(D, "out")
 ALIVE = os.path.join(D, "relay.alive")
 KEEP = os.environ.get("CATVOICE_KEEP_PCM")   # для проверки: копия звука сервера как есть (<n>_<голос>.pcm)
+VERBOSE = os.environ.get("CATVOICE_RELAY_SSML") == "1"   # для проверки: SSML от системы — в журнал
 
 
 def log(*a):
@@ -87,7 +88,8 @@ def serve(rid, path, port, key, counter):
             os.remove(os.path.join(REQ, rid + ".cancel"))
         except OSError:
             pass
-        log(f"{rid[:8]} {r.get('voice', '?')}: {pcm_bytes // 2} сэмплов за {time.time() - t0:.2f} с, {end}")
+        log(f"{rid[:8]} {r.get('voice', '?')} rate={r.get('rate', 0)}: {pcm_bytes // 2} сэмплов за {time.time() - t0:.2f} с, "
+            f"{end}" + (f" | ssml: {r['ssml']}" if VERBOSE and r.get("ssml") else ""))
 
 
 def main():

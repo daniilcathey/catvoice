@@ -1,0 +1,149 @@
+# CatVoice для Mac: сборка пакета CatVoice-Mac-<версия>.tar.gz и установка на чистой macOS так, как её сделает игрок
+# (распаковать архив → bash catvoice/mac/install.sh). Дальше: речь через AVSpeechSynthesizer и NSSpeechSynthesizer на
+# разных скоростях (WAV и копия звука сервера — в artifact), повторная установка, удаление (голоса должны пропасть).
+# Выложить пакет в выпуск: gh workflow run mac-install.yml -R daniilcathey/catvoice --ref mac-probe -f publish=v0.2.0
+name: mac-install
+on:
+  push:
+    branches: [mac-probe]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Тег выпуска, куда выложить CatVoice-Mac-<версия>.tar.gz после зелёной проверки (пусто — только проверка)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  install:
+    runs-on: macos-15
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      LIN: /Users/runner/cv_lin
+      DIST: /Users/runner/cv_dist
+      PLAYER: /Users/runner/player
+      OUT: ${{ github.workspace }}/out
+      CV: /Users/runner/.local/share/catvoice
+      ST: /Users/runner/.local/state/catvoice
+    steps:
+      - uses: actions/checkout@v4
+      - run: mkdir -p "$OUT/raw" "$DIST" "$PLAYER"
+
+      - name: Пакет Linux 0.2.0 (сервер, модель, голоса) — кеш
+        id: lin
+        uses: actions/cache/restore@v4
+        with:
+          path: /Users/runner/cv_lin
+          key: catvoice-linux-0.2.0-lin
+      - name: Скачать пакет Linux
+        if: steps.lin.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$LIN"
+          curl -fsSL -o /tmp/cv.tgz https://github.com/daniilcathey/catvoice/releases/download/v0.2.0/CatVoice-Linux-0.2.0.tar.gz
+          tar xzf /tmp/cv.tgz -C "$LIN"; rm /tmp/cv.tgz; ls "$LIN/catvoice"
+      - uses: actions/cache/save@v4
+        if: steps.lin.outputs.cache-hit != 'true'
+        with:
+          path: /Users/runner/cv_lin
+          key: catvoice-linux-0.2.0-lin
+
+      - name: Сборка CatVoice.app и пакета для Mac
+        run: |
+          brew install xcodegen >/dev/null
+          bash mac/app/build.sh "$LIN/catvoice"
+          bash mac/app/package.sh "$LIN/catvoice" "$DIST"
+          codesign -dvv mac/app/build/Release/CatVoice.app 2>&1 | grep -E "Identifier|Signature|TeamIdentifier"
+          grep -o 'name: "[^"]*"' mac/app/Extension/VoicesList.swift | tail -3
+
+      - name: Установка, как у игрока (распаковать → install.sh)
+        run: |
+          cd "$PLAYER"
+          tar xzf "$DIST"/CatVoice-Mac-*.tar.gz
+          t0=$(date +%s)
+          bash catvoice/mac/install.sh 2>&1 | tee "$OUT/install_1.txt"
+          echo "установка: $(( $(date +%s) - t0 )) с"
+          grep -q "ПРОВЕРКА: ок" "$OUT/install_1.txt"
+          launchctl print "gui/$(id -u)/com.catvoice.server" | grep -E "state|pid" | head -3
+          "$CV/mac/cvcheck" list | tee "$OUT/list_installed.txt"
+
+      - name: Для сверки — копия звука сервера и SSML системы в журнал
+        run: |
+          P=~/Library/LaunchAgents/com.catvoice.server.plist
+          plutil -insert EnvironmentVariables.CATVOICE_KEEP_PCM -string "$OUT/raw" "$P"
+          plutil -insert EnvironmentVariables.CATVOICE_RELAY_SSML -string 1 "$P"
+          launchctl bootout "gui/$(id -u)/com.catvoice.server"; sleep 2
+          launchctl bootstrap "gui/$(id -u)" "$P"
+          "$CV/venv/bin/python" "$CV/mac/ping.py" 300
+          sleep 3
+
+      - name: Речь на разных скоростях (AV — AVSpeechUtterance.rate, NS — слов в минуту)
+        run: |
+          C="$CV/mac/cvcheck"; T="Привет, это голос CatVoice на Mac."; S="Раз, два, три, четыре, пять."
+          i=0; rc=0
+          speak() {   # <av|ns> <голос> <скорость или -> <текст> <метка>
+            i=$((i + 1)); local f; f=$(printf "%02d_%s_%s_%s" "$i" "$1" "$2" "$5")
+            local ext=wav; [ "$1" = ns ] && ext=aiff
+            if [ "$3" = - ]; then "$C" "$1" "$2" "$OUT/$f.$ext" "$4" || rc=1
+            else "$C" "$1" "$2" "$OUT/$f.$ext" "$4" "$3" || rc=1; fi
+          }
+          speak av human-m 0.3 "$T" av0.30
+          speak av human-m 0.5 "$T" av0.50
+          speak av human-m 0.7 "$T" av0.70
+          speak ns human-f 120 "$T" ns120
+          speak ns human-f - "$T" nsdefault
+          speak ns human-f 300 "$T" ns300
+          speak av orc-f - "$T" avdefault
+          for r in 0.0 0.25 0.75 1.0; do speak av dwarf-m $r "$S" av$r; done
+          for r in 90 180 360 720; do speak ns dwarf-m $r "$S" ns$r; done
+          ls -la "$OUT" "$OUT/raw"
+          exit $rc
+
+      - name: Повторная установка (обновление)
+        run: |
+          cd "$PLAYER"
+          bash catvoice/mac/install.sh 2>&1 | tee "$OUT/install_2.txt"
+          grep -q "ПРОВЕРКА: ок" "$OUT/install_2.txt"
+          ls /Applications | grep -i catvoice; ls ~/Applications 2>/dev/null | grep -i catvoice || true
+
+      - name: Удаление — голоса пропали, синтезатор остановлен
+        run: |
+          bash "$CV/mac/uninstall.sh" | tee "$OUT/uninstall.txt"
+          sleep 5
+          launchctl print "gui/$(id -u)/com.catvoice.server" >/dev/null 2>&1 && { echo "агент ещё загружен"; exit 1; } || echo "агента нет"
+          if [ -d /Applications/CatVoice.app ] || [ -d "$CV" ]; then echo "файлы остались"; exit 1; fi; echo "файлов нет"
+          pgrep -fl "catvoice_server|relay.py" && { echo "процессы остались"; exit 1; } || echo "процессов нет"
+          for k in 1 2 3 4 5 6; do
+            "$PLAYER/catvoice/mac/cvcheck" list > "$OUT/list_removed.txt" 2>&1 || true
+            grep -q "FOUND_AV=false" "$OUT/list_removed.txt" && break
+            sleep 5
+          done
+          cat "$OUT/list_removed.txt" | tail -3
+          grep -q "FOUND_AV=false FOUND_NS=false" "$OUT/list_removed.txt"
+
+      - name: Диагностика
+        if: always()
+        run: |
+          log show --last 60m --style compact --predicate 'eventMessage CONTAINS "CatVoice: synth"' 2>/dev/null \
+            | sed -E 's/^.*CatVoice: //' > "$OUT/ext_ssml.txt" || true
+          echo "--- SSML от системы (расширение)"; cut -c1-300 "$OUT/ext_ssml.txt" | head -40
+          cp "$ST/logs/agent.log" "$OUT/" 2>/dev/null || true
+          echo "--- посредник"; grep -E " rate=" "$OUT/agent.log" 2>/dev/null | cut -c1-400 | tail -30 || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: catvoice-mac-install
+          path: out/
+
+      - name: Выложить пакет в выпуск
+        if: success() && github.event_name == 'workflow_dispatch' && inputs.publish != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ inputs.publish }}" "$DIST"/CatVoice-Mac-*.tar.gz --clobber -R "$GITHUB_REPOSITORY"
+          shasum -a 256 "$DIST"/CatVoice-Mac-*.tar.gz

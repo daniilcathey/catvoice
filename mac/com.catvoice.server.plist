@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- CatVoice: сервер синтеза и посредник голосового расширения (mac/run.py). Ставит mac/install.sh, подставляя пути. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.catvoice.server</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@APP@/venv/bin/python</string>
+    <string>-X</string>
+    <string>utf8</string>
+    <string>@APP@/mac/run.py</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>@APP@</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <!-- речь в реальном времени: без фонового режима и App Nap (иначе синтез тормозит, речь рвётся) -->
+  <key>ProcessType</key>
+  <string>Interactive</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PYTHONUNBUFFERED</key>
+    <string>1</string>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>@STATE@/logs/agent.log</string>
+  <key>StandardErrorPath</key>
+  <string>@STATE@/logs/agent.log</string>
+</dict>
+</plist>
